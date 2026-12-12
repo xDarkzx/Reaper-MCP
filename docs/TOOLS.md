@@ -552,7 +552,7 @@ Requires optional dependencies — install with `pip install -e ".[analysis]"` (
 | Tool | Description |
 |------|-------------|
 | `analyze_loudness(wav_path, reference="streaming")` | Integrated LUFS, true peak, RMS, crest factor. Computes delta against a reference target (`streaming` / `spotify` / `apple_music` / `youtube` / `broadcast` / `cinema` / `club`) and returns a plain-English hint. |
-| `analyze_clipping(wav_path, threshold_db=-0.1)` | Count of samples at/above a clipping threshold, per channel and total. Default -0.1 dBFS catches anything near 0 dBTP. |
+| `analyze_clipping(wav_path, threshold_db=-0.1)` | Count of samples at/above a clipping threshold, per channel and total. Sample peaks only: inter-sample overs aren't counted, so check `analyze_loudness`'s `true_peak_db` against a dBTP ceiling. |
 | `analyze_frequency_spectrum(wav_path)` | Bass / low-mid / mid / high-mid / presence / brilliance energy split in dB, plus spectral centroid (brightness proxy) and a tonal-balance hint. |
 | `analyze_stereo_field(wav_path)` | Phase correlation (-1..+1), mid / side RMS, side-to-mid ratio, mono-compatibility hint. |
 | `analyze_silence(wav_path, threshold_db=-40.0, min_duration=0.3)` | Candidate silence spans (amplitude at/below `threshold_db` for at least `min_duration`). Flags candidates for review, not certainties — an intentional pause looks identical to a bad edit. |
@@ -565,7 +565,7 @@ Requires optional dependencies — install with `pip install -e ".[analysis]"` (
 engine_master("melodic_dubstep")               # apply a mastering chain
 project_export_audio("C:/renders/mix.wav")     # render the mix
 analyze_loudness("C:/renders/mix.wav")         # did we hit -14 LUFS?
-analyze_clipping("C:/renders/mix.wav")         # any true-peak overs?
+analyze_clipping("C:/renders/mix.wav")         # any clipped samples?
 engine_fix_mix(...)                            # correct if off-target
 ```
 

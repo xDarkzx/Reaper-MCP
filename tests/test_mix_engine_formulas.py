@@ -381,3 +381,13 @@ class TestReaEQHighPassEnabled:
         spec = MasteringChain(low_shelf_db=1.0, high_shelf_db=1.0)
         entry = _rea_tonal_eq(spec)
         assert entry["named_config"]["BANDENABLED4"] == "0"
+
+    # Issue #51: BW was 0.7 (2.8 octaves, a low Q), which put the measured
+    # knee half an octave above its label. 0.5 = 2.0 octaves = Butterworth.
+    def test_track_hp_uses_a_butterworth_width(self):
+        entry = ReaperStockProfile().eq_fx_chain_entry({"hp_freq": 100.0})
+        assert entry["params_by_index"][14] == pytest.approx(0.5)
+
+    def test_master_rumble_filter_uses_a_butterworth_width(self):
+        entry = _rea_subtractive_eq(MasteringChain())
+        assert entry["params_by_index"][14] == pytest.approx(0.5)

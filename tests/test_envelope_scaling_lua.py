@@ -98,7 +98,17 @@ reaper = {
   end,
   UpdateArrange = function() end,
   GetFXEnvelope = function() return nil end,
+  -- Undo blocks are recorded so tests can check one call = one step, and
+  -- that the envelope-creating action ran inside that step.
+  Undo_BeginBlock = function() state.undo[#state.undo+1] = "begin" end,
+  Undo_EndBlock = function(name) state.undo[#state.undo+1] = "end:" .. name end,
 }
+state.undo = {}
+local real_main = reaper.Main_OnCommand
+reaper.Main_OnCommand = function(cmd, flag)
+  state.undo[#state.undo+1] = "action:" .. cmd
+  return real_main(cmd, flag)
+end
 """
 
 
@@ -262,3 +272,90 @@ def test_an_unknown_track_index_reports_track_not_found():
       return err
     end""")
     assert "Track not found" in fn()
+
+
+# ---- issue #51: undo steps and emptied envelopes ---------------------------
+
+def _undo_log(rt):
+    return list(rt.eval("state.undo").values())
+
+
+def test_creating_an_envelope_is_one_undo_step_with_the_action_inside_it():
+    # The create action used to run outside any block, so REAPER recorded
+    # it as a step of its own and one project_undo left the new envelope,
+    # the reset fader and the changed selection behind.
+    rt = _runtime()
+    _add(rt, {"track_index": 0, "envelope_name": "Volume", "create": True,
+              "points": rt.table_from([rt.table_from({"time": 2.0, "value": 1.0})])})
+    assert _undo_log(rt) == ["begin", "action:40406", "end:MCP: envelope_add_points"]
+
+
+def test_adding_to_an_existing_envelope_is_one_undo_step():
+    rt = _runtime()
+    _add(rt, {"track_index": 0, "envelope_name": "Volume", "create": True,
+              "points": rt.table_from([rt.table_from({"time": 1.0, "value": 1.0})])})
+    rt.execute("state.undo = {}")
+    _add(rt, {"track_index": 0, "envelope_name": "Volume",
+              "points": rt.table_from([rt.table_from({"time": 2.0, "value": 0.5})])})
+    assert _undo_log(rt) == ["begin", "end:MCP: envelope_add_points"]
+
+
+def test_clear_range_is_one_undo_step():
+    rt = _runtime()
+    _add(rt, {"track_index": 0, "envelope_name": "Volume", "create": True,
+              "points": rt.table_from([rt.table_from({"time": 1.0, "value": 1.0})])})
+    rt.execute("state.undo = {}")
+    rt.eval("envelope.envelope_clear_range")(
+        rt.table_from({"track_index": 0, "envelope_name": "Volume",
+                       "start_time": 0.0, "end_time": 5.0}))
+    assert _undo_log(rt) == ["begin", "end:MCP: envelope_clear_range"]
+
+
+@pytest.mark.parametrize("params", [
+    {"track_index": 0, "envelope_name": "Volume"},              # missing, no create
+    {"track_index": 9, "envelope_name": "Volume", "create": True},  # no such track
+])
+def test_a_refused_add_leaves_no_undo_step(params):
+    rt = _runtime()
+    fn = rt.eval("""function(p)
+      p.points = {{time = 1.0, value = 0.5}}
+      local r, err = envelope.envelope_add_points(p)
+      return err
+    end""")
+    assert fn(rt.table_from(params))
+    assert _undo_log(rt) == []
+
+
+def test_a_refused_clear_leaves_no_undo_step():
+    rt = _runtime()
+    fn = rt.eval("""function()
+      local r, err = envelope.envelope_clear_range({track_index = 0,
+        envelope_name = "Volume", start_time = 0, end_time = 5})
+      return err
+    end""")
+    assert "not found" in fn()
+    assert _undo_log(rt) == []
+
+
+def test_an_emptied_envelope_gets_no_stray_point_at_zero():
+    # Clearing every point and adding one at 3 s used to leave REAPER's
+    # default t=0 point too, so the level ramped from 0 dB down to it.
+    rt = _runtime()
+    _add(rt, {"track_index": 0, "envelope_name": "Volume", "create": True,
+              "points": rt.table_from([rt.table_from({"time": 1.0, "value": 1.0})])})
+    rt.eval("envelope.envelope_clear_range")(
+        rt.table_from({"track_index": 0, "envelope_name": "Volume",
+                       "start_time": 0.0, "end_time": 1000.0}))
+    _add(rt, {"track_index": 0, "envelope_name": "Volume",
+              "points": rt.table_from([rt.table_from({"time": 3.0, "value": 0.5})])})
+    assert _points(rt, "Volume") == [(3.0, pytest.approx(0.5 * 716.0))]
+
+
+def test_add_reports_whether_it_created_the_envelope():
+    rt = _runtime()
+    first = _add(rt, {"track_index": 0, "envelope_name": "Pan", "create": True,
+                      "points": rt.table_from([rt.table_from({"time": 1.0, "value": 0.1})])})
+    second = _add(rt, {"track_index": 0, "envelope_name": "Pan", "create": True,
+                       "points": rt.table_from([rt.table_from({"time": 2.0, "value": 0.2})])})
+    assert first["envelope_created"] is True
+    assert second["envelope_created"] is False

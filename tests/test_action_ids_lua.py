@@ -59,23 +59,70 @@ def test_ripple_mode_does_not_touch_loop_repeat():
     assert rt.eval("repeat_touched") is False
 
 
-def test_take_set_reversed_reverses_to_new_take():
-    rt = _runtime("""
-    item = {}
-    calls = {}
-    reaper = {
-      GetMediaItem = function() return "IT" end,
-      Undo_BeginBlock = function() end, Undo_EndBlock = function() end,
-      PreventUIRefresh = function() end, UpdateArrange = function() end,
-      SetMediaItemSelected = function() end,
-      Main_OnCommand = function(cmd) calls[#calls+1] = cmd end,
-    }
-    """)
+REVERSE_STUB = """
+item = {}
+calls = {}
+-- Measured behaviour of 40270: adds a take that plays the ACTIVE take
+-- backwards and makes it active. Audio items only.
+takes = {{rev = false}}
+active = 1
+is_audio = true
+reaper = {
+  GetMediaItem = function() return "IT" end,
+  Undo_BeginBlock = function() end, Undo_EndBlock = function() end,
+  PreventUIRefresh = function() end, UpdateArrange = function() end,
+  SetMediaItemSelected = function() end,
+  Main_OnCommand = function(cmd)
+    calls[#calls+1] = cmd
+    if cmd == 40270 and is_audio then
+      takes[#takes+1] = {rev = not takes[active].rev}
+      active = #takes
+    end
+  end,
+  CountTakes = function() return #takes end,
+  GetActiveTake = function() return active end,
+  GetMediaItemTakeInfo_Value = function(take, key)
+    if key == "IP_TAKENUMBER" then return take - 1 end
+  end,
+  GetMediaItemTake_Source = function(take) return take end,
+  PCM_Source_GetSectionInfo = function(src) return true, 0, 1, takes[src].rev end,
+}
+"""
+
+
+def _reverse(rt):
     _handler(rt, "function item.take_set_reversed(p)")
-    rt.eval("item.take_set_reversed")(rt.table_from({"item_index": 0}))
+    fn = rt.eval("""function()
+      local r, err = item.take_set_reversed({item_index = 0})
+      return r, err
+    end""")
+    return fn()
+
+
+def test_take_set_reversed_reverses_to_new_take():
+    rt = _runtime(REVERSE_STUB)
+    result, err = _reverse(rt)
     calls = list(rt.eval("calls").values())
     assert 40270 in calls
     assert 41051 not in calls
+    assert err is None
+    assert (result["reversed"], result["take_count"], result["active_take_index"]) == (True, 2, 1)
+
+
+def test_a_second_reverse_reports_the_item_plays_forward_again():
+    # Issue #51: it always answered reversed=true, but 40270 reverses the
+    # active take, so the second call's new take plays forward.
+    rt = _runtime(REVERSE_STUB)
+    _reverse(rt)
+    result, _ = _reverse(rt)
+    assert (result["reversed"], result["take_count"], result["active_take_index"]) == (False, 3, 2)
+
+
+def test_reversing_an_item_reaper_will_not_reverse_is_an_error():
+    rt = _runtime(REVERSE_STUB + "\nis_audio = false\n")
+    result, err = _reverse(rt)
+    assert result is None
+    assert "did not add a reversed take" in err
 
 
 SPLIT_STUB = """

@@ -687,9 +687,80 @@ local function apply_named_config(tr, fx_idx, named_config)
     local want = tostring(val)
     reaper.TrackFX_SetNamedConfigParm(tr, fx_idx, tostring(key), want)
     local _, got = reaper.TrackFX_GetNamedConfigParm(tr, fx_idx, tostring(key))
-    results[#results+1] = {key = key, requested = want, value = got, ok = (got == want)}
+    -- A number is stored however the plugin formats it (1.0 reads back as
+    -- "1"), so numbers compare by value and strings compare exactly.
+    local ok = (got == want)
+    if not ok and type(val) == "number" then
+      ok = tonumber(got) == val
+    end
+    results[#results+1] = {key = key, requested = want, value = got, ok = ok}
   end
   return results
+end
+
+-- Apply one fx_chain entry's settings to an FX that is already on the track:
+-- named_config, params (fuzzy name match), params_by_index, preset, enabled
+-- and renamed_name. Shared by setup_fx_chain, setup_effect_bus and
+-- setup_master_chain so the three accept the same entry format and report
+-- the same read-backs; they used to each carry a copy, and the bus and
+-- master copies had silently dropped named_config, renamed_name and the
+-- per-param errors.
+local function apply_fx_entry(tr, fx_idx, fx_entry)
+  local params_set = {}
+  local named_config_set = apply_named_config(tr, fx_idx, fx_entry.named_config)
+
+  if fx_entry.params then
+    local num_params = reaper.TrackFX_GetNumParams(tr, fx_idx)
+    for param_name, param_val in sorted_name_pairs(fx_entry.params) do
+      local found = -1
+      local pname_lower = tostring(param_name):lower()
+      for pi = 0, num_params - 1 do
+        local _, pn = reaper.TrackFX_GetParamName(tr, fx_idx, pi, "")
+        if pn:lower():find(pname_lower, 1, true) then
+          found = pi; break
+        end
+      end
+      if found >= 0 then
+        reaper.TrackFX_SetParam(tr, fx_idx, found, param_val)
+        local val = reaper.TrackFX_GetParam(tr, fx_idx, found)
+        local _, fmt = reaper.TrackFX_FormatParamValue(tr, fx_idx, found, val, "")
+        params_set[#params_set+1] = {name = param_name, index = found, value = val, display = fmt}
+      else
+        params_set[#params_set+1] = {name = param_name, error = "Parameter not found"}
+      end
+    end
+  end
+
+  if fx_entry.params_by_index then
+    local num_params = reaper.TrackFX_GetNumParams(tr, fx_idx)
+    for pi_str, param_val in sorted_index_pairs(fx_entry.params_by_index) do
+      local pi = math.floor(tonumber(pi_str) or -1)
+      if pi >= 0 and pi < num_params then
+        reaper.TrackFX_SetParam(tr, fx_idx, pi, param_val)
+        local val = reaper.TrackFX_GetParam(tr, fx_idx, pi)
+        local _, pn = reaper.TrackFX_GetParamName(tr, fx_idx, pi, "")
+        local _, fmt = reaper.TrackFX_FormatParamValue(tr, fx_idx, pi, val, "")
+        params_set[#params_set+1] = {name = pn, index = pi, value = val, display = fmt}
+      else
+        params_set[#params_set+1] = {index = pi, error = "Invalid parameter index"}
+      end
+    end
+  end
+
+  if fx_entry.preset then
+    reaper.TrackFX_SetPreset(tr, fx_idx, fx_entry.preset)
+  end
+
+  if fx_entry.enabled == false then
+    reaper.TrackFX_SetEnabled(tr, fx_idx, false)
+  end
+
+  -- Optional display name. The mix engine tags its own FX "[MIX] <plugin>".
+  if fx_entry.renamed_name and reaper.TrackFX_SetNamedConfigParm then
+    reaper.TrackFX_SetNamedConfigParm(tr, fx_idx, "renamed_name", tostring(fx_entry.renamed_name))
+  end
+
+  return params_set, named_config_set
 end
 
 local function build_fx_chain(tr)
@@ -1331,6 +1402,11 @@ end
 function project.project_backup(p)
   if not p.path then return nil, "Missing parameter: path" end
   reaper.Main_SaveProjectEx(0, p.path, 0)
+  -- Main_SaveProjectEx returns nothing, so check the copy really landed: a
+  -- backup that reports success without a file is worse than an error.
+  if not reaper.file_exists(p.path) then
+    return nil, "Backup was not written: " .. tostring(p.path)
+  end
   return {path = p.path, saved = true}
 end
 
@@ -1609,7 +1685,8 @@ end
 
 function project.project_main_action(p)
   -- Run a REAPER Main action by command_id. Used by high-level pipelines
-  -- (e.g. bounce_stems uses action 40892 = render selected tracks to stems).
+  -- (e.g. bounce_stems uses 41719, render selected area of tracks to stereo
+  -- stem tracks).
   if p.command_id == nil then return nil, "Missing parameter: command_id" end
   local cmd_id = math.floor(tonumber(p.command_id) or 0)
   if cmd_id <= 0 then return nil, "command_id must be a positive integer" end
@@ -2631,12 +2708,29 @@ function item.take_set_reversed(p)
   reaper.PreventUIRefresh(1)
   reaper.Main_OnCommand(40289, 0)  -- Unselect all items
   reaper.SetMediaItemSelected(it, true)
+  local takes_before = reaper.CountTakes(it)
   reaper.Main_OnCommand(40270, 0)  -- Item: Reverse items to new take
   reaper.PreventUIRefresh(-1)
   reaper.UpdateArrange()
   reaper.Undo_EndBlock("MCP: take_set_reversed", -1)
 
-  return {item_index = idx, reversed = true}
+  -- 40270 reverses whatever the active take plays, so a second call turns an
+  -- already-reversed item forward again on a third take. Report what the
+  -- item now plays instead of assuming "reversed".
+  local result = {item_index = idx, take_count = reaper.CountTakes(it)}
+  if result.take_count <= takes_before then
+    return nil, "REAPER did not add a reversed take (is the item audio?)"
+  end
+  local take = reaper.GetActiveTake(it)
+  if take then
+    result.active_take_index = math.floor(reaper.GetMediaItemTakeInfo_Value(take, "IP_TAKENUMBER"))
+    local src = reaper.GetMediaItemTake_Source(take)
+    if src and reaper.PCM_Source_GetSectionInfo then
+      local ok, _, _, rev = reaper.PCM_Source_GetSectionInfo(src)
+      if ok then result.reversed = rev and true or false end
+    end
+  end
+  return result
 end
 
 -- Item state chunks carry identity that must not be shared between copies:
@@ -4454,74 +4548,7 @@ function compose.setup_fx_chain(p)
           goto next_fx
         end
 
-        local params_set = {}
-        local named_config_set = apply_named_config(tr, fx_idx, fx_entry.named_config)
-
-        -- Set params by name (fuzzy match)
-        if fx_entry.params then
-          local num_params = reaper.TrackFX_GetNumParams(tr, fx_idx)
-          for param_name, param_val in sorted_name_pairs(fx_entry.params) do
-            local found = -1
-            local pname_lower = tostring(param_name):lower()
-            for pi = 0, num_params - 1 do
-              local _, pn = reaper.TrackFX_GetParamName(tr, fx_idx, pi, "")
-              if pn:lower():find(pname_lower, 1, true) then
-                found = pi; break
-              end
-            end
-            if found >= 0 then
-              reaper.TrackFX_SetParam(tr, fx_idx, found, param_val)
-              local val = reaper.TrackFX_GetParam(tr, fx_idx, found)
-              local _, fmt = reaper.TrackFX_FormatParamValue(tr, fx_idx, found, val, "")
-              params_set[#params_set+1] = {name = param_name, index = found, value = val, display = fmt}
-            else
-              -- Real, confirmed robustness gap this closes: a param
-              -- name that didn't fuzzy-match anything used to be
-              -- silently dropped, with no error and no trace in the
-              -- response - unlike every other failure mode in this
-              -- function, which are all reported. A caller discovering
-              -- this only by separately checking fx_get_params
-              -- afterward (and finding a param it asked for was never
-              -- actually set) is exactly the kind of surprise that
-              -- erodes trust in a batch tool.
-              params_set[#params_set+1] = {name = param_name, error = "Parameter not found"}
-            end
-          end
-        end
-
-        -- Set params by index
-        if fx_entry.params_by_index then
-          local num_params = reaper.TrackFX_GetNumParams(tr, fx_idx)
-          for pi_str, param_val in sorted_index_pairs(fx_entry.params_by_index) do
-            local pi = math.floor(tonumber(pi_str) or -1)
-            if pi >= 0 and pi < num_params then
-              reaper.TrackFX_SetParam(tr, fx_idx, pi, param_val)
-              local val = reaper.TrackFX_GetParam(tr, fx_idx, pi)
-              local _, pn = reaper.TrackFX_GetParamName(tr, fx_idx, pi, "")
-              local _, fmt = reaper.TrackFX_FormatParamValue(tr, fx_idx, pi, val, "")
-              params_set[#params_set+1] = {name = pn, index = pi, value = val, display = fmt}
-            else
-              params_set[#params_set+1] = {index = pi, error = "Invalid parameter index"}
-            end
-          end
-        end
-
-        -- Load preset if specified
-        if fx_entry.preset then
-          reaper.TrackFX_SetPreset(tr, fx_idx, fx_entry.preset)
-        end
-
-        -- Enable/disable
-        if fx_entry.enabled == false then
-          reaper.TrackFX_SetEnabled(tr, fx_idx, false)
-        end
-
-        -- Optional rename — cosmetic label used by mix engine to tag
-        -- its own FX with "[MIX] " so cleanup can find them without
-        -- touching user-added FX of the same plugin type.
-        if fx_entry.renamed_name and reaper.TrackFX_SetNamedConfigParm then
-          reaper.TrackFX_SetNamedConfigParm(tr, fx_idx, "renamed_name", tostring(fx_entry.renamed_name))
-        end
+        local params_set, named_config_set = apply_fx_entry(tr, fx_idx, fx_entry)
 
         reaper.ShowConsoleMsg(string.format(
           "  Track %d: FX %d (%s) — %d params set\n",
@@ -4591,37 +4618,13 @@ function compose.setup_effect_bus(p)
           goto next_bus_fx
         end
 
-        -- Set params by name
-        if fx_entry.params then
-          local num_params = reaper.TrackFX_GetNumParams(bus_tr, fx_idx)
-          for param_name, param_val in sorted_name_pairs(fx_entry.params) do
-            local pname_lower = tostring(param_name):lower()
-            for pi = 0, num_params - 1 do
-              local _, pn = reaper.TrackFX_GetParamName(bus_tr, fx_idx, pi, "")
-              if pn:lower():find(pname_lower, 1, true) then
-                reaper.TrackFX_SetParam(bus_tr, fx_idx, pi, param_val)
-                break
-              end
-            end
-          end
-        end
-
-        -- Set params by index
-        if fx_entry.params_by_index then
-          for pi_str, param_val in sorted_index_pairs(fx_entry.params_by_index) do
-            local pi = math.floor(tonumber(pi_str) or -1)
-            if pi >= 0 then
-              reaper.TrackFX_SetParam(bus_tr, fx_idx, pi, param_val)
-            end
-          end
-        end
-
-        -- Load preset
-        if fx_entry.preset then
-          reaper.TrackFX_SetPreset(bus_tr, fx_idx, fx_entry.preset)
-        end
-
-        fx_results[#fx_results+1] = {name = fx_entry.name, fx_index = fx_idx}
+        local params_set, named_config_set = apply_fx_entry(bus_tr, fx_idx, fx_entry)
+        fx_results[#fx_results+1] = {
+          name = fx_entry.name,
+          fx_index = fx_idx,
+          params_set = params_set,
+          named_config_set = named_config_set,
+        }
         ::next_bus_fx::
       end
     end
@@ -4717,45 +4720,9 @@ function compose.setup_master_chain(p)
             goto next_master_fx
           end
 
-          local named_config_set = apply_named_config(master, fx_idx, fx_entry.named_config)
-
-          -- Set params by name (fuzzy)
-          if fx_entry.params then
-            local num_params = reaper.TrackFX_GetNumParams(master, fx_idx)
-            for param_name, param_val in sorted_name_pairs(fx_entry.params) do
-              local pname_lower = tostring(param_name):lower()
-              for pi = 0, num_params - 1 do
-                local _, pn = reaper.TrackFX_GetParamName(master, fx_idx, pi, "")
-                if pn:lower():find(pname_lower, 1, true) then
-                  reaper.TrackFX_SetParam(master, fx_idx, pi, param_val)
-                  break
-                end
-              end
-            end
-          end
-
-          -- Set params by index
-          if fx_entry.params_by_index then
-            for pi_str, param_val in sorted_index_pairs(fx_entry.params_by_index) do
-              local pi = math.floor(tonumber(pi_str) or -1)
-              if pi >= 0 then
-                reaper.TrackFX_SetParam(master, fx_idx, pi, param_val)
-              end
-            end
-          end
-
-          if fx_entry.preset then
-            reaper.TrackFX_SetPreset(master, fx_idx, fx_entry.preset)
-          end
-
-          -- Tag with caller-supplied display name so cleanup can identify
-          -- mix-engine-added FX. The mix engine passes "[MIX] <plugin>"
-          -- so a later clean=true pass won't destroy user-added FX.
-          if fx_entry.renamed_name and reaper.TrackFX_SetNamedConfigParm then
-            reaper.TrackFX_SetNamedConfigParm(master, fx_idx, "renamed_name", tostring(fx_entry.renamed_name))
-          end
-
+          local params_set, named_config_set = apply_fx_entry(master, fx_idx, fx_entry)
           results[#results+1] = {name = fx_entry.name, fx_index = fx_idx,
+                                 params_set = params_set,
                                  named_config_set = named_config_set}
           ::next_master_fx::
         end
@@ -5285,12 +5252,43 @@ function envelope.envelope_get_points(p)
   }
 end
 
+-- Find the envelope a command targets without creating it. Everything that
+-- can be refused is refused here, before an undo block opens, so a refused
+-- command leaves no empty undo step.
+local function _find_envelope(p)
+  local probe = {}
+  for k, v in pairs(p) do probe[k] = v end
+  probe.create = false
+  return _resolve_envelope(probe)
+end
+
+-- Both envelope handlers keep their own undo block. Creating an envelope
+-- runs a REAPER action (see ENVELOPE_CREATE_ACTIONS), and outside a block
+-- that action recorded a step of its own: one project_undo then took back
+-- only the points and left the new envelope, the reset fader and the
+-- changed track selection behind. Inside the block it is all one step.
 function envelope.envelope_add_points(p)
-  local env, err, created = _resolve_envelope(p)
-  if not env then return nil, err end
   local pts = p.points
   if type(pts) == "string" then pts = json_decode(pts) end
   if type(pts) ~= "table" then return nil, "points must be a JSON array" end
+  local env, err = _find_envelope(p)
+  if not env and not p.create then return nil, err end
+  if not env and err and err:find("^Track not found") then return nil, err end
+
+  reaper.Undo_BeginBlock()
+  local created = false
+  if not env then
+    env, err, created = _resolve_envelope(p)
+    if not env then
+      reaper.Undo_EndBlock("MCP: envelope_add_points", -1)
+      return nil, err
+    end
+  end
+  -- REAPER gives an empty envelope a default point at t=0 when the first
+  -- point goes in (measured: at its neutral value), which then ramps into
+  -- the caller's first point. That applies to an envelope this call
+  -- created and to an existing one that a clear left empty.
+  local was_empty = created or reaper.CountEnvelopePoints(env) == 0
   local added = 0
   local first_time = nil
   for _, pt in ipairs(pts) do
@@ -5306,26 +5304,27 @@ function envelope.envelope_add_points(p)
       added = added + 1
     end
   end
-  -- REAPER gives a new, empty envelope a default point at t=0 (measured:
-  -- neutral value), which would ramp into the caller's first point. On an
-  -- envelope this call created, nothing before the caller's first point is
-  -- theirs.
+  -- On an envelope that was empty, nothing before the caller's first point
+  -- is theirs.
   reaper.Envelope_SortPoints(env)
-  if created and first_time and first_time > 0 then
+  if was_empty and first_time and first_time > 0 then
     reaper.DeleteEnvelopePointRange(env, -1, first_time - 1e-6)
   end
   reaper.UpdateArrange()
-  return {success = true, points_added = added}
+  reaper.Undo_EndBlock("MCP: envelope_add_points", -1)
+  return {success = true, points_added = added, envelope_created = created}
 end
 
 function envelope.envelope_clear_range(p)
-  local env, err = _resolve_envelope(p)
-  if not env then return nil, err end
   local t0 = tonumber(p.start_time or 0) or 0
   local t1 = tonumber(p.end_time or -1) or -1
   if t1 < 0 or t1 <= t0 then return nil, "end_time must be > start_time" end
+  local env, err = _find_envelope(p)
+  if not env then return nil, err end
+  reaper.Undo_BeginBlock()
   reaper.DeleteEnvelopePointRange(env, t0, t1)
   reaper.UpdateArrange()
+  reaper.Undo_EndBlock("MCP: envelope_clear_range", -1)
   return {success = true, cleared_range = {start = t0, ["end"] = t1}}
 end
 
@@ -5913,8 +5912,6 @@ local UNDO_GROUP_IDLE_SECONDS = 60
 -- one is added without a decision.
 local UNDO_POINT_COMMANDS = {
   compose_ensure_tracks = true,
-  envelope_add_points = true,
-  envelope_clear_range = true,
   fx_add = true,
   fx_disable = true,
   fx_enable = true,

@@ -128,7 +128,9 @@ def register(mcp: FastMCP):
 
         Values come back in the same units envelope_add_points takes (Volume
         as linear gain, 1.0 = 0 dB; Pan -1.0 left to +1.0 right), converted
-        from REAPER's internal envelope scale.
+        from REAPER's internal envelope scale. They are the envelope's own
+        values: in REAPER's default Trim/Read mode they combine with the
+        track's fader and pan knob.
 
         Args:
             track_index: 0-based track index, or -1 for the master track.
@@ -175,6 +177,14 @@ def register(mcp: FastMCP):
           - Pan: -1.0 (hard left) to +1.0 (hard right).
           - Mute: 0.0 or 1.0.
           - FX params: 0.0-1.0 normalized (same as setup_fx_chain's params/params_by_index).
+
+        Volume and Pan points combine with the track's fader and pan knob
+        (REAPER's default Trim/Read automation mode). They are not absolute:
+        with the knob at -0.5, a Pan point of 0.0 still plays at -0.5. Set
+        the fader to 0 dB and the knob to centre first if the envelope
+        should define the whole level or position.
+
+        The call is one undo step, including the envelope's creation.
 
         Args:
             track_index: 0-based track index, or -1 for the master track.

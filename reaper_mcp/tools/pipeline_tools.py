@@ -19,6 +19,12 @@ from reaper_mcp_shared.error_codes import ReaperMCPError, ErrorCode
 
 logger = logging.getLogger(__name__)
 
+# "Track: Render selected area of tracks to stereo stem tracks (and mute
+# originals)" - name read from REAPER 7.x with kbd_getTextFromCmd. This used
+# to be 40892, which is the multichannel post-fader variant and ignores the
+# time selection.
+RENDER_STEREO_STEMS_ACTION = 41719
+
 
 def compute_items_extent(items: list[dict]) -> tuple[float | None, float]:
     """Given a flat list of item dicts (as returned by item_get_all, each
@@ -302,17 +308,17 @@ def register(mcp: FastMCP):
     ) -> dict:
         """Render the given tracks as individual audio stems (in-project).
 
-        Selects the tracks, then invokes REAPER's "Render tracks to stereo stem
-        tracks" action (command ID 40892). Resulting stems are added to the
-        project as new tracks.
+        Selects the tracks and runs REAPER's "Track: Render selected area of
+        tracks to stereo stem tracks (and mute originals)" action over the
+        span of their items. Each track becomes a new stereo stem track
+        (post-FX, pre-fader), inserted below its source.
 
-        **IMPORTANT SIDE EFFECTS (undocumented by REAPER, confirmed by behavior):**
-          - The source tracks are AUTOMATICALLY MUTED after rendering so you
-            can hear the stems instead of double-playback. If you need to
-            compare or continue editing the originals, call `track_set_mute(False)`
-            on them after this finishes.
-          - New stem tracks are inserted below the source tracks.
-          - Works with pre-fader + post-FX rendering (standard REAPER behavior).
+        **Side effects (they are in the action's name):**
+          - The source tracks are MUTED after rendering so the stems don't
+            double up. Call `track_set_mute` with `mute=False` on them to
+            hear the originals again.
+          - The track selection ends up on the rendered tracks. Your time
+            selection is restored afterwards.
 
         Requires REAPER 5.x or newer. For export to audio files on disk, use
         `project_export_audio` instead — this tool is for in-project stemming.
@@ -331,15 +337,10 @@ def register(mcp: FastMCP):
             raise ReaperMCPError(ErrorCode.INVALID_PARAMETER,
                                  "track_indices must be a non-empty array")
 
-        # Action 40892's real REAPER name is "Track: Render tracks to stereo
-        # stem tracks, obeying time selection" - a real, confirmed bug this
-        # closes: with no active time selection (or a stale one left over
-        # from something unrelated), the render can come back silent/blank
-        # even though the new stem tracks and item are created. Computing
-        # the actual extent of the source tracks' own items and setting
-        # that as the time selection first means the render always covers
-        # the real content, regardless of whatever time selection happened
-        # to be active before this was called.
+        # The action renders the time selection, so it is set to the span of
+        # the source tracks' own items: a stale or empty selection would
+        # otherwise render the wrong range or nothing. The caller's own time
+        # selection is put back afterwards.
         all_items = []
         for ti in src_list:
             items_result = await client.execute("item_get_all", track_index=int(ti))
@@ -351,6 +352,8 @@ def register(mcp: FastMCP):
                 ErrorCode.INVALID_PARAMETER,
                 "None of the given tracks have any items to render",
             )
+        before = await client.execute("selection_get_time")
+        before = before.get("data", before)
         await client.execute("selection_set_time", start=min_start, end=max_end)
 
         # Deselect all, then additively select each target track
@@ -359,8 +362,14 @@ def register(mcp: FastMCP):
             # `selected=True` adds to selection (exclusive defaults to False)
             await client.execute("track_select", track_index=int(ti), selected=True)
 
-        # Action 40892 = Track: Render selected tracks to stereo stem tracks (and mute originals)
-        result = await client.execute("project_main_action", command_id=40892)
+        try:
+            result = await client.execute("project_main_action", command_id=RENDER_STEREO_STEMS_ACTION)
+        finally:
+            await client.execute(
+                "selection_set_time",
+                start=float(before.get("start", 0.0)),
+                end=float(before.get("end", 0.0)),
+            )
         return {
             "success": True,
             "tracks_stemmed": len(src_list),

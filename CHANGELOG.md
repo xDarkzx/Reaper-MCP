@@ -38,6 +38,38 @@ All notable changes to ReaperMCP will be documented in this file.
   tests passed.
 - `create_drum_pattern` and `create_chord_progression` timed everything at
   120 BPM whatever the project's tempo was, for the same reason (issue #52).
+- `project_backup` reported `saved: true` without checking; it now errors
+  when no file was written, so `ensure_backup` can't report a backup that
+  isn't there.
+- **Envelopes (issue #51).** Creating an envelope is now one undo step: the
+  REAPER action that creates it used to record a step of its own, so one
+  `project_undo` left the new envelope, a reset fader and a changed track
+  selection behind. A refused call leaves no step. Adding points to an
+  envelope that a clear had emptied no longer leaves REAPER's default
+  point at 0 s ramping into the first point. `envelope_add_points` reports
+  `envelope_created`, and the docs now say that Volume and Pan values
+  combine with the fader and pan knob (Trim/Read mode).
+- **ReaEQ high-pass knee (issue #51).** The engines set the high-pass
+  width to 2.8 octaves, a low Q that put the -3 dB point about half an
+  octave above the labelled frequency. It is now 2.0 octaves (Butterworth).
+- **`setup_effect_bus` ignored `named_config` and `renamed_name` (issue
+  #51)**, although its docs say it takes the same entries as
+  `setup_fx_chain`. The bus, master and track handlers now share one
+  implementation, so every handler applies the same keys and reports
+  `params_set` and `named_config_set`, including params that weren't found.
+  A numeric `named_config` value that REAPER stores reformatted (`1.0` read
+  back as `"1"`) is no longer reported `ok: false`.
+- **`bounce_stems` ran the wrong action (issue #51).** 40892 renders
+  multichannel post-fader stems and ignores the time selection. It now runs
+  41719, "Render selected area of tracks to stereo stem tracks (and mute
+  originals)", over the span of the tracks' items, and puts your own time
+  selection back afterwards.
+- `take_set_reversed` always answered `reversed: true`, but a second call
+  reverses the reversed take, so the item plays forward again. It now
+  reports what the item plays, with `take_count` and `active_take_index`
+  (issue #51).
+- `analyze_clipping`'s docs said it catches true-peak overs. It counts
+  sample peaks; the docs now point to `analyze_loudness`'s `true_peak_db`.
 
 ## [0.8.3] - 2026-10-26
 

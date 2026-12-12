@@ -27,6 +27,7 @@ from reaper_mcp.mix_engine.profiles_v2 import (
 from reaper_mcp.mix_engine.plugins import (
     ReaperStockProfile, _hz_to_reaeq, _db_to_reaeq_gain, _q_to_reaeq_bw,
     _reaeq_hp_enable, _REAEQ_TYPE_LOW_SHELF, _REAEQ_TYPE_HIGH_SHELF, _REAEQ_TYPE_HP,
+    _REAEQ_HP_BW,
 )
 
 logger = logging.getLogger(__name__)
@@ -120,7 +121,7 @@ def _rea_subtractive_eq(spec: MasteringChain) -> dict:
         # Band 5 = high-pass (type/enable set via named_config below)
         12: _hz_to_reaeq(25),        # HP at 25Hz for subsonic
         13: _db_to_reaeq_gain(0.0),
-        14: 0.7,
+        14: _REAEQ_HP_BW,
         # Silence other bands
         1: _db_to_reaeq_gain(0.0),
         4: _db_to_reaeq_gain(0.0),
