@@ -142,7 +142,7 @@ def _split_chord_list(chords: str) -> list[str]:
 async def _bpm(client) -> float:
     info = await client.execute("project_get_info")
     try:
-        return float(info.get("bpm", 120.0))
+        return float(info.get("data", info).get("bpm", 120.0))
     except (TypeError, ValueError):
         return 120.0
 
