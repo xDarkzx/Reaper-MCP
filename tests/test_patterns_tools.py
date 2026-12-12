@@ -16,9 +16,14 @@ _tile_pattern_lines is a pure function extracted specifically so this can be
 tested without mocking the REAPER IPC client.
 """
 
-import pytest
+import asyncio
+import json
+from unittest.mock import patch
 
-from reaper_mcp.tools.patterns_tools import _tile_pattern_lines
+import pytest
+from mcp.server.fastmcp import FastMCP
+
+from reaper_mcp.tools.patterns_tools import _tile_pattern_lines, register
 
 
 class TestTilePatternLines:
@@ -98,3 +103,46 @@ class TestAutoCreatedItemPosition:
         qn_to_sec = 60.0 / bpm
         total_qn = 16.0  # 4 bars
         assert total_qn * qn_to_sec == pytest.approx(8.0, abs=1e-9)
+
+
+class _EnvelopeClient:
+    """Answers like ReaperClient.execute: payloads sit under "data"."""
+
+    def __init__(self, bpm):
+        self.bpm = bpm
+        self.calls = {}
+
+    async def execute(self, command, **kwargs):
+        self.calls[command] = kwargs
+        data = {"project_get_info": {"bpm": self.bpm}, "item_create_midi": {"index": 0}}
+        return {"success": True, "id": "test", "data": data.get(command, {})}
+
+
+class TestProjectTempo:
+    """Both pattern tools convert QN to seconds with the project's own tempo.
+
+    _bpm read "bpm" beside "data" instead of inside it, so every pattern was
+    timed at the 120 BPM fallback whatever the project's tempo was.
+    """
+
+    @staticmethod
+    def _run(tool, client, **kwargs):
+        mcp = FastMCP("t")
+        with patch("reaper_mcp.main.client", client):
+            register(mcp)
+        asyncio.run(mcp._tool_manager._tools[tool].fn(track_index=0, start_qn=4.0, **kwargs))
+        return client.calls["item_create_midi"], json.loads(client.calls["midi_insert_notes_batch"]["notes"])
+
+    @pytest.mark.parametrize("bpm", [60.0, 120.0, 174.0])
+    def test_drum_pattern_is_timed_at_the_project_tempo(self, bpm):
+        item, notes = self._run("create_drum_pattern", _EnvelopeClient(bpm), pattern="k.......k.......")
+        qn = 60.0 / bpm
+        assert [n["start"] for n in notes] == pytest.approx([4 * qn, 6 * qn])
+        assert (item["position"], item["length"]) == pytest.approx((4 * qn, 4 * qn))
+
+    @pytest.mark.parametrize("bpm", [60.0, 120.0, 174.0])
+    def test_chord_progression_is_timed_at_the_project_tempo(self, bpm):
+        item, notes = self._run("create_chord_progression", _EnvelopeClient(bpm), chords="C, G")
+        qn = 60.0 / bpm
+        assert sorted({n["start"] for n in notes}) == pytest.approx([4 * qn, 8 * qn])
+        assert (item["position"], item["length"]) == pytest.approx((4 * qn, 8 * qn))
