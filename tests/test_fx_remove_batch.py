@@ -117,41 +117,29 @@ def test_lua_records_bad_entries_instead_of_aborting():
     assert "errors" in body and "out of range" in body
 
 
-# ---- mix engine cleanup makes one batch call per track --------------------
+# ---- mix engine cleanup is one bridge call --------------------------------
+# The engines used to list each chain and remove "[MIX] "-named FX by index.
+# Cleanup now runs inside the bridge, by ownership record (#51), in a single
+# engine_cleanup call; its Lua behaviour is tested in
+# test_mix_engine_user_safety.py.
 
 class _FakeClient:
-    def __init__(self, chains):
-        self.chains = chains
+    def __init__(self):
         self.calls = []
 
     async def execute(self, command, **params):
         self.calls.append((command, params))
-        if command == "fx_get_chain":
-            return {"data": {"fx_chain": self.chains[params["track_index"]]}}
-        if command == "track_get_all":
-            return {"data": {"tracks": []}}
-        return {"data": {}}
+        return {"data": {"fx_removed": [], "buses_removed": [], "kept_buses": []}}
 
 
 @pytest.mark.asyncio
-async def test_cleanup_removes_all_tagged_fx_in_one_call():
-    chain = [
-        {"index": 0, "name": f"{_MIX_FX_PREFIX}ReaEQ"},
-        {"index": 1, "name": "User Plugin"},
-        {"index": 2, "name": f"{_MIX_FX_PREFIX}ReaComp"},
-    ]
-    client = _FakeClient({0: chain})
-    await _clean_mix_fx_generic(client, [0])
+async def test_cleanup_is_one_engine_cleanup_call_for_all_tracks():
+    client = _FakeClient()
+    await _clean_mix_fx_generic(client, [2, 0, 2])
 
-    removals = [c for c in client.calls if c[0] == "fx_remove_batch"]
-    assert len(removals) == 1
-    entries = json.loads(removals[0][1]["entries"])
-    assert entries == [{"track_index": 0, "fx_indices": [0, 2]}]
-    assert not any(c[0] == "fx_remove" for c in client.calls)
-
-
-@pytest.mark.asyncio
-async def test_cleanup_makes_no_call_when_nothing_matches():
-    client = _FakeClient({0: [{"index": 0, "name": "User Plugin"}]})
-    await _clean_mix_fx_generic(client, [0])
-    assert not any(c[0] == "fx_remove_batch" for c in client.calls)
+    assert [c[0] for c in client.calls] == ["engine_cleanup"]
+    params = client.calls[0][1]
+    assert json.loads(params["track_indices"]) == [0, 2]
+    assert set(json.loads(params["owners"])) == {"mix", "fix_mix"}
+    assert params["buses"] is True
+    assert f"{_MIX_FX_PREFIX}ReaEQ" in json.loads(params["legacy_names"])

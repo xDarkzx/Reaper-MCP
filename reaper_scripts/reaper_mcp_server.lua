@@ -698,6 +698,67 @@ local function apply_named_config(tr, fx_idx, named_config)
   return results
 end
 
+-- Engine ownership. The mix engines record the GUID of every FX they add in
+-- the track's own extension state, as "<owner>={GUID}" pairs, and tag the
+-- reverb buses they create with an owner. Cleanup removes only what is on
+-- record, so a user's FX or track is never taken for the engine's because
+-- of its name ("[MIX] My own EQ", a "MIX: ..." track with audio on it).
+-- The records are saved with the project and follow an FX that is moved.
+local OWNED_FX_KEY = "P_EXT:reapermcp_owned_fx"
+local OWNER_TRACK_KEY = "P_EXT:reapermcp_owner"
+
+local function read_owned_fx(tr)
+  local _, s = reaper.GetSetMediaTrackInfo_String(tr, OWNED_FX_KEY, "", false)
+  s = s or ""
+  local owned = {}
+  for owner, guid in s:gmatch("([^%s=]+)=(%b{})") do owned[guid] = owner end
+  return owned, s ~= ""
+end
+
+local function write_owned_fx(tr, owned)
+  local parts = {}
+  for guid, owner in pairs(owned) do parts[#parts+1] = owner .. "=" .. guid end
+  table.sort(parts)
+  reaper.GetSetMediaTrackInfo_String(tr, OWNED_FX_KEY, table.concat(parts, " "), true)
+end
+
+local function record_fx_owner(tr, fx_idx, owner)
+  if not reaper.TrackFX_GetFXGUID then return end
+  local guid = reaper.TrackFX_GetFXGUID(tr, fx_idx)
+  if not guid or guid == "" then return end
+  local owned = read_owned_fx(tr)
+  owned[guid] = tostring(owner)
+  write_owned_fx(tr, owned)
+end
+
+-- Remove the FX on one track that belong to any of `owners`. An FX counts
+-- as the engine's when its GUID is on record for one of those owners or,
+-- on a track with no record at all (mixed before records existed), when
+-- its display name is one the engines gave their FX (`legacy`). Records of
+-- FX that are gone are dropped. Appends to `removed`.
+local function remove_owned_fx(tr, ti, owners, legacy, removed)
+  local owned, has_record = read_owned_fx(tr)
+  local present = {}
+  for fi = reaper.TrackFX_GetCount(tr) - 1, 0, -1 do
+    local guid = reaper.TrackFX_GetFXGUID(tr, fi)
+    local _, name = reaper.TrackFX_GetFXName(tr, fi, "")
+    local owner = owned[guid]
+    if (owner and owners[owner]) or (not has_record and legacy[name]) then
+      reaper.TrackFX_Delete(tr, fi)
+      removed[#removed+1] = {track_index = ti, name = name, owner = owner or "legacy"}
+    else
+      present[guid] = true
+    end
+  end
+  if has_record then
+    local kept = {}
+    for guid, owner in pairs(owned) do
+      if present[guid] then kept[guid] = owner end
+    end
+    write_owned_fx(tr, kept)
+  end
+end
+
 -- Apply one fx_chain entry's settings to an FX that is already on the track:
 -- named_config, params (fuzzy name match), params_by_index, preset, enabled
 -- and renamed_name. Shared by setup_fx_chain, setup_effect_bus and
@@ -758,6 +819,11 @@ local function apply_fx_entry(tr, fx_idx, fx_entry)
   -- Optional display name. The mix engine tags its own FX "[MIX] <plugin>".
   if fx_entry.renamed_name and reaper.TrackFX_SetNamedConfigParm then
     reaper.TrackFX_SetNamedConfigParm(tr, fx_idx, "renamed_name", tostring(fx_entry.renamed_name))
+  end
+
+  -- Internal: the mix engines mark the FX they add (see engine_cleanup).
+  if fx_entry.owner then
+    record_fx_owner(tr, fx_idx, fx_entry.owner)
   end
 
   return params_set, named_config_set
@@ -4334,15 +4400,22 @@ function compose.configure_tracks(p)
   local tracks_data = json_decode(p.tracks)
   if not tracks_data then return nil, "Invalid tracks JSON" end
 
-  reaper.Undo_BeginBlock()
-
-  -- Ensure all referenced tracks exist
   local max_track = -1
   for _, entry in ipairs(tracks_data) do
     local ti = math.floor(entry.track_index)
     if ti > max_track then max_track = ti end
   end
   local existing = reaper.CountTracks(0)
+  -- create_missing=false (the mix engines) refuses an index past the last
+  -- track instead of creating empty tracks up to it: a stale index there
+  -- put a mix on new, empty tracks while the real ones got nothing (#51).
+  if p.create_missing == false and max_track >= existing then
+    return nil, "Track not found: " .. max_track .. " (the project has " .. existing .. " tracks)"
+  end
+
+  reaper.Undo_BeginBlock()
+
+  -- Ensure all referenced tracks exist
   for i = existing, max_track do
     reaper.InsertTrackAtIndex(i, true)
   end
@@ -4593,6 +4666,10 @@ function compose.setup_effect_bus(p)
     return nil, "Failed to create bus track"
   end
   reaper.GetSetMediaTrackInfo_String(bus_tr, "P_NAME", p.bus_name, true)
+  -- Internal: the mix engines mark the buses they create (see engine_cleanup).
+  if p.owner then
+    reaper.GetSetMediaTrackInfo_String(bus_tr, OWNER_TRACK_KEY, tostring(p.owner), true)
+  end
 
   -- Set bus color if provided
   if p.bus_color then
@@ -4691,22 +4768,9 @@ function compose.setup_master_chain(p)
   -- Body wrapped in pcall so PreventUIRefresh(-1) is GUARANTEED to run
   -- even if the master FX chain throws. Otherwise REAPER UI stays frozen
   -- until the user restarts.
-  local ok, cleared_or_err, fx_results = pcall(function()
-    local cleared = 0
-    if p.clean then
-      -- Remove only FX the mix engine tagged with the "[MIX] " prefix. No
-      -- name-matching fallback: it used to delete a user's own FabFilter /
-      -- Rea* master chain whenever no tagged FX were present.
-      local num_fx = reaper.TrackFX_GetCount(master)
-      for fi = num_fx - 1, 0, -1 do
-        local _, fn = reaper.TrackFX_GetFXName(master, fi, "")
-        if fn:sub(1, 6) == "[MIX] " then
-          reaper.TrackFX_Delete(master, fi)
-          cleared = cleared + 1
-        end
-      end
-    end
-
+  -- Removing the engines' earlier master FX is engine_cleanup's job (by
+  -- ownership record, not by name), run before this.
+  local ok, err_or_results = pcall(function()
     local results = {}
     if p.fx_chain then
       local fx_data = p.fx_chain
@@ -4729,7 +4793,7 @@ function compose.setup_master_chain(p)
       end
     end
 
-    return cleared, results
+    return results
   end)
 
   -- Cleanup ALWAYS runs — even if pcall caught an error
@@ -4738,16 +4802,91 @@ function compose.setup_master_chain(p)
   reaper.Undo_EndBlock("setup_master_chain", -1)
 
   if not ok then
-    return nil, "setup_master_chain failed: " .. tostring(cleared_or_err)
+    return nil, "setup_master_chain failed: " .. tostring(err_or_results)
   end
-
-  local cleared = cleared_or_err
 
   return {
     success = true,
-    cleared = cleared,
-    fx_added = fx_results,
+    fx_added = err_or_results,
   }
+end
+
+-- ============================================================
+-- engine_cleanup — remove what the mix engines added earlier.
+-- Internal to engine_mix / engine_master / engine_fix_mix, not an MCP tool.
+--   owners        array of owner tags whose FX and buses to remove
+--   track_indices array of track indices (-1 = master) whose FX to clean
+--   buses         true to delete reverb buses tagged with one of `owners`
+--   legacy_names  FX display names the engines used before ownership
+--                 records existed; matched only on tracks with no record
+--   legacy_bus_prefix  name prefix of such older buses ("MIX:"); one is
+--                 deleted only if it has no items and nothing but legacy
+--                 engine FX on it, otherwise it is kept and reported
+-- ============================================================
+
+local function decode_list(v)
+  if type(v) == "string" then v = json_decode(v) end
+  if type(v) ~= "table" then return nil end
+  return v
+end
+
+function compose.engine_cleanup(p)
+  local owner_list = decode_list(p.owners)
+  if not owner_list or #owner_list == 0 then return nil, "owners must be a non-empty array" end
+  local owners = {}
+  for _, o in ipairs(owner_list) do owners[tostring(o)] = true end
+  local legacy = {}
+  for _, n in ipairs(decode_list(p.legacy_names) or {}) do legacy[tostring(n)] = true end
+  local indices = decode_list(p.track_indices) or {}
+  local bus_prefix = p.legacy_bus_prefix and tostring(p.legacy_bus_prefix) or nil
+
+  local result = {fx_removed = {}, buses_removed = {}, kept_buses = {}}
+  reaper.Undo_BeginBlock()
+  reaper.PreventUIRefresh(1)
+  local ok, err = pcall(function()
+    -- FX first: removing FX never changes track indices.
+    for _, ti in ipairs(indices) do
+      ti = math.floor(ti)
+      local tr = batch_track_from_index(ti)
+      if tr then remove_owned_fx(tr, ti, owners, legacy, result.fx_removed) end
+    end
+
+    if not p.buses then return end
+    -- Buses last, from the bottom up, so the indices still to visit hold.
+    for ti = reaper.CountTracks(0) - 1, 0, -1 do
+      local tr = reaper.GetTrack(0, ti)
+      local _, name = reaper.GetSetMediaTrackInfo_String(tr, "P_NAME", "", false)
+      local _, tag = reaper.GetSetMediaTrackInfo_String(tr, OWNER_TRACK_KEY, "", false)
+      if tag ~= "" then
+        if owners[tag] then
+          reaper.DeleteTrack(tr)
+          result.buses_removed[#result.buses_removed+1] = {name = name, owner = tag}
+        end
+      elseif bus_prefix and name:sub(1, #bus_prefix) == bus_prefix then
+        local reason = nil
+        if reaper.CountTrackMediaItems(tr) > 0 then
+          reason = "has media items"
+        else
+          for fi = 0, reaper.TrackFX_GetCount(tr) - 1 do
+            local _, fx_name = reaper.TrackFX_GetFXName(tr, fi, "")
+            if not legacy[fx_name] then reason = "has FX the engine didn't add: " .. fx_name; break end
+          end
+        end
+        if reason then
+          result.kept_buses[#result.kept_buses+1] = {track_index = ti, name = name, reason = reason}
+        else
+          reaper.DeleteTrack(tr)
+          result.buses_removed[#result.buses_removed+1] = {name = name, owner = "legacy"}
+        end
+      end
+    end
+  end)
+
+  reaper.PreventUIRefresh(-1)
+  reaper.UpdateArrange()
+  reaper.Undo_EndBlock("engine_cleanup", -1)
+  if not ok then return nil, "engine_cleanup failed: " .. tostring(err) end
+  return result
 end
 
 

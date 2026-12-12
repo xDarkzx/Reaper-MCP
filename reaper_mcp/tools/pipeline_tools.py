@@ -14,6 +14,7 @@ import json
 import logging
 
 from mcp.server.fastmcp import FastMCP
+from reaper_mcp.mix_engine.results import fx_chain_warnings, fx_list_warnings
 from reaper_mcp.undo_group import undo_grouped
 from reaper_mcp_shared.error_codes import ReaperMCPError, ErrorCode
 
@@ -245,13 +246,14 @@ def register(mcp: FastMCP):
         comp_fx = plugin_profile.compression_fx_chain_entry(comp_profile)
 
         # Apply EQ + compressor in order
-        await client.execute(
+        chain_result = await client.execute(
             "setup_fx_chain",
             tracks=json.dumps([{
                 "track_index": track_index,
                 "fx_chain": [eq_fx, comp_fx],
             }]),
         )
+        _, warnings = fx_chain_warnings(chain_result)
 
         # Look for an existing plate bus (reuse if exists)
         all_tracks_raw = await client.execute("track_get_all")
@@ -281,6 +283,7 @@ def register(mcp: FastMCP):
             )
             bus_data = bus_result.get("data", bus_result)
             plate_idx = bus_data.get("bus_track_index")
+            warnings.extend(fx_list_warnings(plate_bus_name, bus_result))
         else:
             # Reuse — add a send from this vocal to the existing plate bus
             await client.execute(
@@ -298,6 +301,7 @@ def register(mcp: FastMCP):
             "plate_bus_index": plate_idx,
             "plate_bus_name": plate_bus_name,
             **selection.summary(),
+            "warnings": warnings,
         }
 
     @mcp.tool()

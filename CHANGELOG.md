@@ -70,6 +70,37 @@ All notable changes to ReaperMCP will be documented in this file.
   (issue #51).
 - `analyze_clipping`'s docs said it catches true-peak overs. It counts
   sample peaks; the docs now point to `analyze_loudness`'s `true_peak_db`.
+- **Re-running `engine_mix(clean=True)` put the mix on phantom tracks
+  (issue #51).** Cleanup deleted the old `MIX:` reverb buses, which shifted
+  every track below them, and the engine then used the track indices it had
+  resolved before cleanup. A track added after the buses got nothing, and
+  `configure_tracks` created empty tracks for the indices past the end and
+  put that track's fader, EQ and compressor on them. The engine now resolves
+  roles again after cleanup, and its `configure_tracks` calls refuse a
+  missing index (`create_missing=false`) instead of creating tracks.
+- **The engines no longer decide what they own by name (issue #51).** A
+  user FX named `[MIX] ...` was deleted by `clean=True`, and so was any
+  track whose name started with `MIX:`, whatever was on it. Each engine now
+  records the GUID of every FX it adds on that FX's track, and tags the
+  buses it creates. Cleanup removes only what is on record, in one undo
+  step. Tracks mixed by an earlier version, which have no record, are still
+  cleaned by the engines' old FX names, and an old `MIX:` bus is deleted
+  only if it has no items and only engine FX on it; otherwise it is kept and
+  listed in `cleanup.kept_buses`.
+- **`engine_fix_mix` added another EQ on every run** and always cleared the
+  master's `[MIX]` FX, with no `clean` flag and no backup. It now has
+  `clean` (default true): it replaces its own earlier EQ, leaves
+  `engine_mix`'s alone, replaces the engines' master chain instead of
+  adding a second limiter, and takes the automatic backup first.
+- **The engines reported what they sent, not what happened (issue #51).**
+  `engine_mix`, `engine_master`, `engine_fix_mix` and `setup_vocal_chain`
+  now return `warnings`, built from the bridge's read-backs: plugins that
+  weren't found, params that weren't set, `named_config` values that didn't
+  stick, buses that weren't created and failed sidechains. The
+  `eq_applied`, `compression_applied` and `tracks_processed` counts include
+  only tracks whose FX really went on, and `engine_master` is no longer a
+  success when a stage of the chain is missing. Each engine also returns a
+  `cleanup` summary.
 
 ## [0.8.3] - 2026-10-26
 

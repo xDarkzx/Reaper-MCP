@@ -339,7 +339,7 @@ Remove, configure plugins; read parameters; manage presets; inspect pin mappings
 | `fx_navigate_preset(track_index, fx_index, direction)` | Step next/previous preset (`direction` = -1 or 1). |
 | `fx_get_instrument(track_index)` | Detect which VSTi (if any) is on a track. |
 | `fx_move(track_index, fx_index, new_index)` | Reorder plugins within a chain. |
-| `fx_rename(track_index, fx_index, new_name)` | Rename an FX instance's display label (cosmetic — plugin unchanged). Used by the mix engine to tag its own FX with `[MIX] ` so cleanup can find them without touching user-added FX. Requires REAPER 6.37+. |
+| `fx_rename(track_index, fx_index, new_name)` | Rename an FX instance's display label (cosmetic — plugin unchanged). Any label is safe: the mix engines recognise their own FX by a GUID record, not by the `[MIX] ` name they show. Requires REAPER 6.37+. |
 | `fx_get_pin_mappings(track_index, fx_index)` | Read-only inspection of an FX plugin's audio input and output pin mappings (connected track channels and raw low/high 32-bit masks). Essential for non-destructively verifying sidechain routing. |
 
 ## FX Inventory

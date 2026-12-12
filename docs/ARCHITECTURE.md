@@ -172,7 +172,7 @@ The mix engine turns a single style name (e.g., `melodic_dubstep`) into a fully 
 `run_mix_pipeline(client, track_map, style, clean)` executes six phases:
 
 1. **Detect** — probe the installed plugin set to decide whether to use FabFilter (Pro-Q 3 / Pro-C 2 / Pro-R) or REAPER stock (ReaEQ / ReaComp / ReaVerbate). See `detect.py` and `fx_inventory.py`.
-2. **Clean** — if `clean=True`, strip any previously-added mix FX and delete mix-engine-created bus tracks (prefixed `MIX:`). Named in `_MIX_EQ_NAMES`, `_MIX_COMPRESSOR_NAMES`, `_MIX_REVERB_NAMES`.
+2. **Clean** — if `clean=True`, remove the FX and reverb buses earlier engine runs added, by ownership record: each engine FX's GUID is stored on its track, and each bus carries an owner tag (Lua `engine_cleanup`). A user's own FX or tracks are never removed, whatever they are named. Tracks mixed before records existed are cleaned by the engines' old `[MIX] <plugin>` names, and an old `MIX:` bus only if it has no items and nothing but engine FX. Roles are then resolved again from a fresh track list, because deleting buses shifts the tracks below them.
 3. **Volume staging** — set a reasonable initial fader for each role (kick a few dB under lead vocal, bass below kick, pads well below …).
 4. **Per-track EQ** — high-pass filters, surgical cuts, tonal shaping driven by the style's role profile.
 5. **Per-track compression** — attack / release / ratio / threshold from the role profile.
