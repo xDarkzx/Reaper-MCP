@@ -1,15 +1,21 @@
-"""Tests for reaper_mcp/tools/analysis_tools.py's edit-oriented QC detectors.
+"""Tests for reaper_mcp/tools/analysis_tools.py's edit-oriented QC detectors
+and true-peak measurement.
 
-Pure numpy logic — synthetic arrays, no real audio files needed. Skipped
-entirely if numpy isn't installed (matches this module's own optional
-numpy/soundfile/pyloudnorm dependency).
+Synthetic signals only. Skipped entirely if numpy isn't installed (matches
+this module's own optional numpy/soundfile/pyloudnorm/scipy dependency).
 """
 
+import asyncio
+
 import pytest
+from mcp.server.fastmcp import FastMCP
 
 np = pytest.importorskip("numpy")
 
+from reaper_mcp.tools import analysis_tools
 from reaper_mcp.tools.analysis_tools import (
+    _peak_db,
+    _true_peak_db,
     _find_silence_candidates,
     _find_peak_candidates,
     _clamp_region,
@@ -109,6 +115,92 @@ class TestFindPeakCandidates:
             mono[start:start + 5] = 0.5
         candidates = _find_peak_candidates(mono, sr, sensitivity=3.0)
         assert len(candidates) > 200  # comfortably over MAX_ANALYSIS_CANDIDATES (300) territory
+
+
+def _quarter_rate_tone(length, amplitude=0.5):
+    """A tone whose samples all miss its crests, by at least 0.69 dB.
+
+    At a quarter of the sample rate with a 22.5 degree offset, 2x
+    oversampling misses them too; it takes 4x. Faded in and out so the ends
+    add no overshoot of their own.
+    """
+    n = np.arange(length)
+    return amplitude * np.hanning(length) * np.sin(np.pi / 2 * n + np.pi / 8)
+
+
+@pytest.mark.skipif(not analysis_tools._AVAILABLE, reason="needs the analysis extra")
+class TestTruePeak:
+    SR = 44100
+    EXPECTED = -6.02  # amplitude 0.5
+
+    def test_finds_peaks_between_samples(self):
+        tone = _quarter_rate_tone(self.SR)
+        assert _peak_db(tone) == pytest.approx(self.EXPECTED - 0.69, abs=0.01)
+        assert _true_peak_db(tone) == pytest.approx(self.EXPECTED, abs=0.05)
+
+    def test_hard_panned_peak_is_not_averaged_away(self):
+        tone = _quarter_rate_tone(self.SR)
+        stereo = np.column_stack([np.zeros_like(tone), tone])
+        assert _true_peak_db(stereo) == pytest.approx(self.EXPECTED, abs=0.05)
+
+    def test_opposite_polarity_channels_do_not_cancel(self):
+        tone = _quarter_rate_tone(self.SR)
+        assert _true_peak_db(np.column_stack([tone, -tone])) == pytest.approx(self.EXPECTED, abs=0.05)
+
+    def test_negative_going_peak(self):
+        assert _true_peak_db(-0.5 * np.hanning(101)) == pytest.approx(self.EXPECTED, abs=0.05)
+
+    def test_never_reads_below_the_sample_peak(self):
+        noise = np.random.default_rng(3).uniform(-0.9, 0.9, self.SR)
+        assert _true_peak_db(noise) >= _peak_db(noise)
+
+    @pytest.mark.parametrize("offset", [-1, 0, 1])
+    def test_same_result_when_the_peak_straddles_two_blocks(self, monkeypatch, offset):
+        tone = _quarter_rate_tone(self.SR)
+        whole = _true_peak_db(tone)
+        monkeypatch.setattr(analysis_tools, "_TRUE_PEAK_BLOCK", self.SR // 2 + offset)
+        assert _true_peak_db(tone) == pytest.approx(whole, abs=1e-4)
+
+    @pytest.mark.parametrize("center", [100, 1900, 43500])
+    def test_every_part_of_every_block_is_measured(self, monkeypatch, center):
+        monkeypatch.setattr(analysis_tools, "_TRUE_PEAK_BLOCK", 1000)
+        samples = np.zeros(self.SR)
+        samples[center - 100:center + 100] = _quarter_rate_tone(200)
+        assert _true_peak_db(samples) == pytest.approx(self.EXPECTED, abs=0.05)
+
+    def test_silence_and_empty_input(self):
+        assert _true_peak_db(np.zeros((100, 2))) == -float("inf")
+        assert _true_peak_db(np.array([])) == -float("inf")
+
+    def _analyze_loudness(self, tmp_path, samples):
+        import soundfile as sf
+        wav = tmp_path / "mix.wav"
+        sf.write(wav, samples, self.SR, subtype="FLOAT")
+        mcp = FastMCP("t")
+        analysis_tools.register(mcp)
+        return asyncio.run(mcp._tool_manager._tools["analyze_loudness"].fn(str(wav)))
+
+    @pytest.mark.parametrize("bad_sample", [np.nan, np.inf])
+    def test_analyze_loudness_gives_no_reading_for_a_corrupt_file(self, monkeypatch, tmp_path, bad_sample):
+        # LUFS stays finite here, so the silent-file early return doesn't
+        # apply. The other blocks are clean: their peak must not be reported
+        # as if it were the whole file's.
+        monkeypatch.setattr(analysis_tools, "_TRUE_PEAK_BLOCK", self.SR)
+        tone = np.tile(_quarter_rate_tone(self.SR), 4)
+        tone[3 * self.SR + 100] = bad_sample
+        result = self._analyze_loudness(tmp_path, tone)
+        assert result["integrated_lufs"] is not None
+        assert result["true_peak_db"] is None
+
+    def test_analyze_loudness_reports_it(self, tmp_path):
+        tone = _quarter_rate_tone(self.SR)
+        result = self._analyze_loudness(tmp_path, np.column_stack([tone, np.zeros_like(tone)]))
+
+        assert result["true_peak_db"] == pytest.approx(self.EXPECTED, abs=0.05)
+        mono = tone / 2
+        rms_db = 20 * np.log10(np.sqrt(np.mean(mono ** 2)))
+        assert result["rms_db"] == pytest.approx(rms_db, abs=0.01)
+        assert result["crest_factor_db"] == pytest.approx(_peak_db(mono) - rms_db, abs=0.01)
 
 
 class TestTruncateCandidates:
