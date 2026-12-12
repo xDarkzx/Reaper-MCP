@@ -10,7 +10,7 @@ Designed to pair with `project_export_audio` and `engine_master`:
     3. analyze_loudness("C:/renders/mix.wav")
     4. engine_fix_mix(...) if the numbers are off
 
-Requires optional dependencies: numpy, soundfile, pyloudnorm.
+Requires optional dependencies: numpy, soundfile, pyloudnorm, scipy.
 Install with: pip install 'reaper-mcp[analysis]'
 """
 
@@ -29,6 +29,7 @@ try:
     import numpy as np
     import soundfile as sf
     import pyloudnorm as pyln
+    from scipy import signal
     _AVAILABLE = True
     _IMPORT_ERROR = ""
 except ImportError as e:
@@ -90,6 +91,31 @@ def _to_mono(samples):
 
 def _peak_db(samples) -> float:
     peak = float(np.max(np.abs(samples))) if samples.size else 0.0
+    if peak <= 0.0:
+        return -float("inf")
+    return 20.0 * np.log10(peak)
+
+
+_TRUE_PEAK_OVERSAMPLE = 4
+_TRUE_PEAK_BLOCK = 1 << 18
+_TRUE_PEAK_PAD = 64  # wider than the interpolation filter reaches
+
+
+def _true_peak_db(samples) -> float:
+    """Highest peak of any one channel, 4x oversampled (ITU-R BS.1770).
+
+    Works in overlapping blocks: an hour of stereo oversampled in one go
+    would take about 10 GB. A NaN anywhere makes the result NaN.
+    """
+    channels = samples[:, None] if samples.ndim == 1 else samples
+    peak = 0.0
+    for start in range(0, len(channels), _TRUE_PEAK_BLOCK):
+        lo = max(0, start - _TRUE_PEAK_PAD)
+        block = channels[lo:start + _TRUE_PEAK_BLOCK + _TRUE_PEAK_PAD]
+        oversampled = signal.resample_poly(block, _TRUE_PEAK_OVERSAMPLE, 1, axis=0)
+        first = (start - lo) * _TRUE_PEAK_OVERSAMPLE
+        inner = oversampled[first:first + _TRUE_PEAK_BLOCK * _TRUE_PEAK_OVERSAMPLE]
+        peak = float(np.maximum(peak, np.max(np.abs(inner))))
     if peak <= 0.0:
         return -float("inf")
     return 20.0 * np.log10(peak)
@@ -249,6 +275,7 @@ def register(mcp: FastMCP):
             }
         integrated_lufs = float(integrated_lufs_raw)
 
+        true_peak_db = _true_peak_db(samples_f)
         mono = _to_mono(samples_f)
         peak_db = _peak_db(mono)
         rms = float(np.sqrt(np.mean(mono ** 2))) if mono.size else 0.0
@@ -267,7 +294,7 @@ def register(mcp: FastMCP):
 
         return {
             "integrated_lufs": round(integrated_lufs, 2),
-            "true_peak_db": round(peak_db, 2) if np.isfinite(peak_db) else None,
+            "true_peak_db": round(true_peak_db, 2) if np.isfinite(true_peak_db) else None,
             "rms_db": round(rms_db, 2) if np.isfinite(rms_db) else None,
             "crest_factor_db": round(crest_db, 2) if crest_db is not None else None,
             "reference_target_lufs": target,

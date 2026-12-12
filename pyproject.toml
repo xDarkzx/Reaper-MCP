@@ -47,6 +47,7 @@ analysis = [
     "numpy>=1.24",
     "soundfile>=0.12",
     "pyloudnorm>=0.1.1",
+    "scipy>=1.10",  # already required by pyloudnorm; analysis_tools imports it directly
 ]
 
 [tool.ruff.lint]

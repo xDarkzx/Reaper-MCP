@@ -19,6 +19,10 @@ All notable changes to ReaperMCP will be documented in this file.
 
 ### Fixed
 
+- `analyze_loudness` reported the sample peak of the channel average as
+  `true_peak_db` (issue #52). Hard-panned peaks read 6 dB low, and peaks
+  between samples were missed. It now takes the highest peak of any one
+  channel, 4x oversampled. `rms_db` and `crest_factor_db` are unchanged.
 - `item_insert_media` no longer goes through REAPER's import routine, which
   could stop on an "embedded tempo information" prompt for ACID-tagged
   loops and block the bridge until someone answered it in REAPER. It also
