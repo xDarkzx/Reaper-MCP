@@ -27,6 +27,13 @@ All notable changes to ReaperMCP will be documented in this file.
 - Asking for a Mute envelope on the master track, which REAPER doesn't
   create, now says so and points to the master Volume envelope instead of
   a bare "could not be created".
+- **The automatic backup before destructive tools never ran** (issue #52).
+  `ensure_backup` looked for `file_path` beside the response's `data`
+  instead of inside it, took every project for a never-saved one, and
+  skipped the backup. The test fake returned the same flat shape, so the
+  tests passed.
+- `create_drum_pattern` and `create_chord_progression` timed everything at
+  120 BPM whatever the project's tempo was, for the same reason (issue #52).
 
 ## [0.8.3] - 2026-10-26
 

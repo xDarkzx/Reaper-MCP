@@ -36,9 +36,10 @@ async def ensure_backup(client) -> dict | None:
         logger.warning("Could not check project state for auto-backup: %s", e)
         return None
 
-    file_path = info.get("file_path", "") if isinstance(info, dict) else ""
-    track_count = info.get("track_count", 0) if isinstance(info, dict) else 0
-    item_count = info.get("item_count", 0) if isinstance(info, dict) else 0
+    data = info.get("data", info) if isinstance(info, dict) else {}
+    file_path = data.get("file_path", "")
+    track_count = data.get("track_count", 0)
+    item_count = data.get("item_count", 0)
 
     if not file_path:
         return None  # never been saved — nothing on disk to protect

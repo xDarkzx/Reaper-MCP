@@ -12,7 +12,12 @@ import reaper_mcp.safety as safety
 
 
 class FakeClient:
-    """Records calls and returns canned responses per command name."""
+    """Records calls and returns canned responses per command name.
+
+    Responses are wrapped in the bridge's {success, data, id} envelope, as
+    ReaperClient.execute returns them. A flat fake hid that ensure_backup
+    read file_path from the wrong level and so never backed anything up.
+    """
 
     def __init__(self, responses=None, raise_on=None):
         self.responses = responses or {}
@@ -23,7 +28,7 @@ class FakeClient:
         self.calls.append((command, kwargs))
         if command in self.raise_on:
             raise RuntimeError(f"simulated failure for {command}")
-        return self.responses.get(command, {})
+        return {"success": True, "id": "test", "data": self.responses.get(command, {})}
 
 
 @pytest.fixture(autouse=True)
