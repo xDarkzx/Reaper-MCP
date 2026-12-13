@@ -1,5 +1,6 @@
 """Compose helpers — shared constants and keyword matching for compose tools."""
 
+import re
 
 
 # ============================================================
@@ -154,9 +155,36 @@ _INSTRUMENT_NAME_KEYWORDS = [
     ("coro", "choir"),  # Italian
     ("choeur", "choir"),  # French
     ("chor", "choir"),  # German
-    ("voice", "choir"), ("vocal", "choir"), ("vocals", "choir"),
+    # Not "vocal"/"voice": a vocal track is a singer, not a choir.
     ("soprano", "choir"), ("soprani", "choir"),
 ]
+
+# A track named with any of these words is a band or electronic part
+# ("Bass Guitar", "Synth Bass", "Perc Loop", "Lead Vox"), so it gets no
+# orchestral label even if another word in its name is an orchestral one.
+_NON_ORCHESTRAL_WORDS = (
+    "guitar", "guitars", "gtr", "synth", "synths", "sub", "808", "electric",
+    "lead", "backing", "bgv", "bvs", "vox", "vocal", "vocals", "rap",
+    "loop", "loops", "drum", "drums", "kick", "snare", "hat", "hats",
+)
+
+
+def _has_word(text: str, word: str) -> bool:
+    """True if `word` (one or more words, or its plural with "s") appears in
+    `text` as whole words, so "chor" doesn't match "Chords" and "hn"
+    doesn't match "John"."""
+    return re.search(rf"(?<![a-z0-9]){re.escape(word)}s?(?![a-z0-9])", text) is not None
+
+
+def _orchestral_instrument(text: str) -> str | None:
+    """The registry instrument a track/VSTi name names, or None."""
+    text = text.lower()
+    if any(_has_word(text, w) for w in _NON_ORCHESTRAL_WORDS):
+        return None
+    for keyword, reg_name in _INSTRUMENT_NAME_KEYWORDS:
+        if _has_word(text, keyword):
+            return reg_name
+    return None
 
 
 def _build_live_track_map(reaper_tracks: list[dict]) -> dict[str, str]:
@@ -176,13 +204,9 @@ def _build_live_track_map(reaper_tracks: list[dict]) -> dict[str, str]:
     matches = []  # (track_index_str, instrument_name, has_vsti)
     for t in reaper_tracks:
         ti = str(t["track_index"])
-        combined = f"{t.get('name', '')} {t.get('instrument', '')}".lower()
+        combined = f"{t.get('name') or ''} {t.get('instrument') or ''}"
         has_vsti = bool(t.get("instrument"))
-        matched = None
-        for keyword, reg_name in _INSTRUMENT_NAME_KEYWORDS:
-            if keyword in combined:
-                matched = reg_name
-                break
+        matched = _orchestral_instrument(combined)
         if matched:
             matches.append((ti, matched, has_vsti))
 

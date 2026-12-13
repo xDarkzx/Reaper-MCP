@@ -36,11 +36,18 @@ def register(mcp: FastMCP):
         Call this before any composition work so you know which track holds
         which instrument. Each track's `name` and VSTi are returned so you can
         pick the right track index for MIDI insertion.
+
+        A track whose name or VSTi names an orchestral instrument (e.g.
+        "Violins 1", "French Horn", "Timpani") also gets `engine_instrument`,
+        the label engine_mix's orchestral styles mix it as. Band and
+        electronic tracks ("Bass Guitar", "Lead Vocal", "Synth Bass") get
+        none; engine_mix's band/EDM styles match those by track name.
         """
         result = await client.execute("get_track_instruments")
-        if isinstance(result, dict) and "tracks" in result:
-            live_map = _build_live_track_map(result["tracks"])
-            for t in result["tracks"]:
+        data = result.get("data", result) if isinstance(result, dict) else None
+        if isinstance(data, dict) and "tracks" in data:
+            live_map = _build_live_track_map(data["tracks"])
+            for t in data["tracks"]:
                 ti = str(t["track_index"])
                 if ti in live_map:
                     t["engine_instrument"] = live_map[ti]

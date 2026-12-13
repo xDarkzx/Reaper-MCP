@@ -101,6 +101,13 @@ All notable changes to ReaperMCP will be documented in this file.
   only tracks whose FX really went on, and `engine_master` is no longer a
   success when a stage of the chain is missing. Each engine also returns a
   `cleanup` summary.
+- **`get_track_instruments` never showed `engine_instrument`**: it looked
+  for the tracks outside the response's `data`. The label is now shown,
+  and the name matching behind it (also used by `engine_mix`'s orchestral
+  styles) was fixed: keywords match whole words only ("Clap" was a
+  clarinet, "Flanger Pad" a flute, "Chords" a choir), and band and
+  electronic tracks get no orchestral label ("Lead Vocal" was a choir,
+  "Bass Guitar" and "Synth Bass" a double bass, "Perc Loop" timpani).
 
 ## [0.8.3] - 2026-10-26
 
