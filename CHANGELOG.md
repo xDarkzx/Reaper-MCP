@@ -6,6 +6,10 @@ All notable changes to ReaperMCP will be documented in this file.
 
 ### Added
 
+- `project_open` accepts `new_tab=True` to open a project in a new tab, or
+  switch to its tab if it is already open. The current project stays open,
+  so REAPER's save prompt no longer blocks the bridge when it has unsaved
+  changes. The default still replaces the current tab.
 - `envelope_get_points`, `envelope_add_points` and `envelope_clear_range`
   accept `track_index=-1` for the master track, the same convention the fx
   tools use. This lets you automate the master volume (e.g. a fade-out) and

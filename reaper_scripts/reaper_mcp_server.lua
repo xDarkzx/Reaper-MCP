@@ -1300,9 +1300,40 @@ end
 
 function project.project_open(p)
   if not p.path then return nil, "Missing parameter: path" end
-  reaper.Main_openProject(p.path)
+  local already_open = false
+  if p.new_tab then
+    -- Checked first: a bad path would otherwise leave an empty tab behind.
+    if not reaper.file_exists(p.path) then
+      return nil, "Project file not found: " .. p.path
+    end
+    local windows = reaper.GetOS():match("^Win") ~= nil
+    local function same_file_key(path)
+      return windows and path:gsub("/", "\\"):lower() or path
+    end
+    local wanted, i = same_file_key(p.path), 0
+    while true do
+      local proj, open_path = reaper.EnumProjects(i)
+      if not proj then break end
+      if same_file_key(open_path) == wanted then
+        reaper.SelectProjectInstance(proj)
+        already_open = true
+        break
+      end
+      i = i + 1
+    end
+    if not already_open then
+      local before = reaper.EnumProjects(-1)
+      -- New project tab (ignore default template)
+      reaper.Main_OnCommand(41929, 0)
+      -- Opening now would replace the project the caller asked to keep.
+      if reaper.EnumProjects(-1) == before then
+        return nil, "REAPER did not create a new project tab"
+      end
+    end
+  end
+  if not already_open then reaper.Main_openProject(p.path) end
   local _, name = reaper.GetProjectName(0, "")
-  return {name = name, track_count = reaper.CountTracks(0), item_count = reaper.CountMediaItems(0), bpm = reaper.Master_GetTempo(), length = reaper.GetProjectLength(0)}
+  return {already_open = already_open, name = name, track_count = reaper.CountTracks(0), item_count = reaper.CountMediaItems(0), bpm = reaper.Master_GetTempo(), length = reaper.GetProjectLength(0)}
 end
 
 function project.project_save(p)
@@ -6006,7 +6037,7 @@ local UNDO_EXEMPT_COMMANDS = {
   project_get_notes_info = "read-only",
   project_main_action = "runs a REAPER action, which records its own undo point",
   project_new = "replaces the whole project",
-  project_open = "replaces the whole project",
+  project_open = "replaces the whole project, or opens it in another tab",
   project_redo = "recording a point after a redo would erase the redo stack",
   project_save = "file operation, changes nothing in the project",
   project_save_as = "file operation, changes nothing in the project",
