@@ -170,7 +170,7 @@ Project lifecycle, save/load, rendering, undo. Source: `project_tools.py`.
 | `project_get_change_count()` | Cheap counter that bumps on any edit — check it before re-fetching heavier data (`track_get_all`, `item_get_all`) instead of blindly re-querying every turn. |
 | `project_get_overview()` | One call for counts + region list + change_count + a selection summary — start here for post-production work instead of composing `project_get_info` + `marker_get_all` + `selection_get_*` yourself. |
 | `project_new()` | Create a new empty project. |
-| `project_open(path)` | Open a project file. |
+| `project_open(path, new_tab=False)` | Open a project file. Replaces the current tab's project by default; `new_tab=True` opens it in a new tab, or switches to its tab if it is already open. |
 | `project_save()` | Save the current project. |
 | `project_save_as(path)` | Save the project to a new path. |
 | `project_export_audio(path, format="wav")` | Render the project to audio. Supported formats: `wav`, `mp3`, `ogg`, `flac`, `aiff`. |
