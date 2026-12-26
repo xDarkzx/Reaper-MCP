@@ -5,7 +5,60 @@ for too long on any single call. Raise them carefully — Lua table construction
 scales with total payload size.
 """
 import os
+import sys
 import tempfile
+
+
+def darwin_user_temp_dir(confstr=None) -> str | None:
+    """The per-user temporary directory macOS gives every app, or None.
+
+    launchd exports it as $TMPDIR (``/var/folders/.../T/``) to apps started
+    from the Dock or Finder, which is the folder REAPER's Lua bridge builds
+    its IPC directory in. Asking the C library for it
+    (``confstr(_CS_DARWIN_USER_TEMP_DIR)``) gives the same answer without
+    depending on the environment, which a server started by an MCP client may
+    not have inherited.
+    """
+    confstr = confstr or getattr(os, "confstr", None)
+    if confstr is None:
+        return None
+    try:
+        path = confstr("CS_DARWIN_USER_TEMP_DIR")
+    except (ValueError, OSError):
+        return None
+    path = (path or "").rstrip("/")
+    if path and os.path.isdir(path) and os.access(path, os.W_OK):
+        return path
+    return None
+
+
+def resolve_temp_dir(platform: str | None = None, environ=None, confstr=None) -> str:
+    """The folder that holds ``reaper_mcp/``, the directory both ends of the
+    bridge exchange files in. The Python server and the Lua script must pick
+    the same one.
+
+    The Lua side uses $TMPDIR on macOS and Linux (``/tmp`` when it is unset)
+    and %TEMP% on Windows. ``tempfile.gettempdir()`` agrees with that
+    whenever the two processes have the same environment. On macOS they often
+    don't: REAPER, started by launchd, has TMPDIR=/var/folders/.../T/, while a
+    server started by an MCP client may have no TMPDIR at all, falls back to
+    ``/tmp``, and never finds the Lua script's ``server.lock`` (issue #57).
+
+    On macOS a usable $TMPDIR is used when set (what the Lua side does with
+    it). Otherwise this is the per-user temp directory REAPER would have been
+    given. Everywhere else, and when neither is usable, it is
+    ``tempfile.gettempdir()``, as before.
+    """
+    platform = sys.platform if platform is None else platform
+    if platform == "darwin":
+        env = os.environ if environ is None else environ
+        tmpdir = env.get("TMPDIR", "")
+        if tmpdir and os.path.isdir(tmpdir) and os.access(tmpdir, os.W_OK):
+            return tmpdir
+        user_dir = darwin_user_temp_dir(confstr)
+        if user_dir:
+            return user_dir
+    return tempfile.gettempdir()
 
 
 def ensure_private_dir(path: str) -> None:
@@ -32,7 +85,7 @@ def ensure_private_dir(path: str) -> None:
 
 
 class Connection:
-    IPC_DIR = os.path.join(tempfile.gettempdir(), "reaper_mcp")
+    IPC_DIR = os.path.join(resolve_temp_dir(), "reaper_mcp")
     COMMAND_FILE = os.path.join(IPC_DIR, "command.json")
     RESPONSE_FILE = os.path.join(IPC_DIR, "response.json")
     COMMAND_TMP = os.path.join(IPC_DIR, "command.tmp")
