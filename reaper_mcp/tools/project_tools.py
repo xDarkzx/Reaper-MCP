@@ -136,14 +136,20 @@ def register(mcp: FastMCP):
         return await client.execute("project_new")
 
     @mcp.tool()
-    async def project_open(path: str) -> dict:
+    async def project_open(path: str, new_tab: bool = False) -> dict:
         """Open .rpp project file.
+
+        By default this replaces the project in the current tab, and REAPER
+        stops on a save prompt if that project has unsaved changes. Use
+        new_tab=True to leave it open and untouched.
 
         Args:
             path: Absolute path to .rpp file.
+            new_tab: Open in a new project tab. If the project is already
+                open, switches to its tab instead (`already_open` is true).
         """
         path = _safe_path(path)
-        return await client.execute("project_open", path=path)
+        return await client.execute("project_open", path=path, new_tab=new_tab)
 
     @mcp.tool()
     async def project_save() -> dict:
