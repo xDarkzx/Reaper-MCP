@@ -6,6 +6,10 @@ All notable changes to ReaperMCP will be documented in this file.
 
 ### Added
 
+- `project_open` accepts `new_tab=True` to open a project in a new tab, or
+  switch to its tab if it is already open. The current project stays open,
+  so REAPER's save prompt no longer blocks the bridge when it has unsaved
+  changes. The default still replaces the current tab.
 - `envelope_get_points`, `envelope_add_points` and `envelope_clear_range`
   accept `track_index=-1` for the master track, the same convention the fx
   tools use. This lets you automate the master volume (e.g. a fade-out) and
@@ -19,6 +23,18 @@ All notable changes to ReaperMCP will be documented in this file.
 
 ### Fixed
 
+- **macOS: every call failed with "REAPER MCP server not running" although
+  REAPER's script was running** (issue #57). The Lua bridge builds its IPC
+  folder from `$TMPDIR`, which is `/var/folders/.../T/` for an app started
+  by launchd. A server started by an MCP client can have no `TMPDIR`, so
+  Python fell back to `/tmp` and never found `server.lock`. On macOS the
+  server now uses a usable `$TMPDIR`, and otherwise the per-user temp
+  directory from the C library, which is what REAPER was given. If the two
+  sides still disagree, the error now names the folder holding REAPER's
+  fresh `server.lock` and the variable to set, and the plain "not running"
+  error says which file it looked for. `docs/INSTALLATION.md` no longer
+  points to an "IPC dir" message in REAPER's console, which the script
+  doesn't print.
 - `analyze_loudness` reported the sample peak of the channel average as
   `true_peak_db` (issue #52). Hard-panned peaks read 6 dB low, and peaks
   between samples were missed. It now takes the highest peak of any one

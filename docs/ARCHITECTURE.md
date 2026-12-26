@@ -55,7 +55,9 @@ Paths:
 - **macOS:** `$TMPDIR/reaper_mcp` (usually `/var/folders/.../T/reaper_mcp`)
 - **Linux:** `/tmp/reaper_mcp`
 
-Both sides resolve the directory through Python's `tempfile.gettempdir()` and Lua's `os.getenv("TMPDIR")` with platform fallbacks, so the Python server and the Lua script always agree.
+Both sides must pick the same folder. The Lua script uses `os.getenv("TMPDIR")` (`/tmp` when unset) on macOS and Linux, and `%TEMP%` on Windows. The Python server uses `tempfile.gettempdir()`, which agrees whenever both processes have the same environment — except on macOS. REAPER, started by launchd, has `TMPDIR=/var/folders/.../T/`, but a server started by an MCP client can have no `TMPDIR` at all and would fall back to `/tmp`, so the two never see each other's files. `resolve_temp_dir()` in `reaper_mcp_shared/constants.py` therefore uses a usable `$TMPDIR` on macOS and otherwise the per-user temp directory from `confstr(_CS_DARWIN_USER_TEMP_DIR)`, which is what launchd gave REAPER.
+
+If the two sides still end up in different folders (for example, a custom `TMPDIR` set for REAPER only), the "server not running" error names the folder where a fresh `server.lock` was found and the variable to set.
 
 ### Request lifecycle
 

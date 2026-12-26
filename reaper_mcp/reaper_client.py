@@ -4,6 +4,7 @@ import json
 import os
 import random
 import sys
+import tempfile
 import time
 import uuid
 
@@ -13,7 +14,7 @@ else:
     import fcntl
 
 from reaper_mcp_shared.constants import (
-    Connection, Timeouts, ensure_private_dir,
+    Connection, Timeouts, ensure_private_dir, darwin_user_temp_dir,
     HISTORY_RETENTION_DAYS, HISTORY_PARAM_PREVIEW_CHARS,
 )
 from reaper_mcp_shared.error_codes import ReaperMCPError, ErrorCode
@@ -217,6 +218,65 @@ def _is_wsl() -> bool:
         return False
 
 
+def _candidate_temp_parents() -> list[str]:
+    """Folders in which the Lua bridge may have put its ``reaper_mcp/`` IPC
+    directory, whichever way it resolved its temp folder. Only used to explain
+    a missing heartbeat file; nothing is written to any of them."""
+    parents = [os.environ.get(name, "") for name in ("TMPDIR", "TEMP", "TMP")]
+    parents.append(tempfile.gettempdir())
+    if sys.platform != "win32":
+        # Only stat-ed for a heartbeat file, never written to.
+        parents += ["/tmp", "/private/tmp", "/var/tmp"]  # noqa: S108
+    if sys.platform == "darwin":
+        parents.append(darwin_user_temp_dir() or "")
+    return parents
+
+
+def _find_foreign_lock(ipc_dir: str, parents, max_age: float) -> tuple[str, float] | None:
+    """Find a fresh ``reaper_mcp/server.lock`` outside ``ipc_dir``.
+
+    Returns ``(lock_path, age_seconds)`` for the most recently refreshed one,
+    or None. A fresh heartbeat somewhere else means REAPER's script is
+    running but writing to a different temp folder than this server reads
+    (issue #57). Stale ones are ignored: they say nothing about what is
+    running now. Folders are compared by real path, so ``/tmp`` and
+    ``/private/tmp`` count as one.
+    """
+    own = os.path.normcase(os.path.realpath(ipc_dir))
+    seen = {own}
+    best: tuple[str, float] | None = None
+    for parent in parents:
+        if not parent:
+            continue
+        folder = os.path.join(parent, "reaper_mcp")
+        key = os.path.normcase(os.path.realpath(folder))
+        if key in seen:
+            continue
+        seen.add(key)
+        lock = os.path.join(folder, "server.lock")
+        try:
+            age = time.time() - os.path.getmtime(lock)
+        except OSError:
+            continue
+        if age <= max_age and (best is None or age < best[1]):
+            best = (lock, age)
+    return best
+
+
+def _lock_mismatch_message(lock: str, age: float) -> str:
+    """Explain a heartbeat file found outside the folder this server reads."""
+    variable = "TEMP" if sys.platform == "win32" else "TMPDIR"
+    folder = os.path.dirname(os.path.dirname(lock))
+    return (
+        f"REAPER MCP server not found: this server looks for REAPER's heartbeat "
+        f"file at {Connection.LOCK_FILE}, but REAPER's script is writing one to "
+        f"{lock} (refreshed {age:.0f}s ago). The two picked different temp "
+        f"folders, so they can't see each other's files. Set the environment "
+        f"variable {variable}={folder} for the reaper-mcp server (in the \"env\" "
+        f"block of your MCP client's config for it) and restart the client."
+    )
+
+
 class ReaperClient:
     def __init__(self):
         self._lock = asyncio.Lock()
@@ -240,10 +300,18 @@ class ReaperClient:
                     f"point Claude Desktop's config at the Windows python.exe / "
                     f"reaper-mcp.exe, not the WSL one.",
                 )
+            found = _find_foreign_lock(
+                Connection.IPC_DIR, _candidate_temp_parents(), _HEARTBEAT_STALE_SECONDS,
+            )
+            if found:
+                raise ReaperMCPError(
+                    ErrorCode.CONNECTION_REFUSED, _lock_mismatch_message(*found),
+                )
             raise ReaperMCPError(
                 ErrorCode.CONNECTION_REFUSED,
                 "REAPER MCP server not running. "
-                "In REAPER: Actions > Show action list > Load ReaScript > reaper_mcp_server.lua > Run",
+                "In REAPER: Actions > Show action list > Load ReaScript > reaper_mcp_server.lua > Run "
+                f"(this server looks for its heartbeat file at {Connection.LOCK_FILE})",
             )
         # Check heartbeat — if lock file is stale, server likely crashed
         if self._heartbeat_stale():
