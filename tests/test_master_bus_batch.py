@@ -52,9 +52,14 @@ def test_only_the_batch_entry_points_gained_minus_one_access():
     # and track_freeze resolve through get_track, so widening access
     # carelessly would expose them to the master track. (Deleting is
     # separately refused in Lua - see test_lua_master_guard.py.)
+    # engine_cleanup is internal to the mix engines, which clean their own
+    # master FX by ownership record (#51).
+    import re
     source = LUA.read_text(encoding="utf-8")
-    call_sites = source.count("= batch_track_from_index(ti)")
-    assert call_sites == 2, f"expected 2 batch call sites, found {call_sites}" 
+    users = set()
+    for m in re.finditer(r"= batch_track_from_index\(ti\)", source):
+        users.add(re.findall(r"\nfunction (\w+\.\w+)\(", source[:m.start()])[-1])
+    assert users == {"compose.setup_fx_chain", "compose.configure_tracks", "compose.engine_cleanup"}
 
 
 def test_pr34_get_track_still_resolves_the_master_itself():

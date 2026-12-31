@@ -307,9 +307,13 @@ def register(mcp: FastMCP):
     async def analyze_clipping(wav_path: str, threshold_db: float = -0.1) -> dict:
         """Count samples at or above a clipping threshold (default -0.1 dBFS).
 
+        This checks sample values only. Peaks between samples (inter-sample
+        or true-peak overs) are not counted, so a file can pass here and
+        still exceed 0 dBTP: use analyze_loudness's `true_peak_db` for that.
+
         Args:
             wav_path: Path to a rendered WAV file.
-            threshold_db: Clip threshold in dBFS. -0.1 catches anything at/above -0.1 dBTP.
+            threshold_db: Clip threshold in dBFS (sample peak).
 
         Returns per-channel clipped-sample counts and percentage.
         """

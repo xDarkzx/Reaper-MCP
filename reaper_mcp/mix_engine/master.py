@@ -27,6 +27,7 @@ from reaper_mcp.mix_engine.profiles_v2 import (
 from reaper_mcp.mix_engine.plugins import (
     ReaperStockProfile, _hz_to_reaeq, _db_to_reaeq_gain, _q_to_reaeq_bw,
     _reaeq_hp_enable, _REAEQ_TYPE_LOW_SHELF, _REAEQ_TYPE_HIGH_SHELF, _REAEQ_TYPE_HP,
+    _REAEQ_HP_BW,
 )
 
 logger = logging.getLogger(__name__)
@@ -41,25 +42,35 @@ async def run_master_pipeline(client, style: str, clean: bool = True) -> dict:
     selection = await select_plugins(client)
     spec = profile.mastering
 
-    from reaper_mcp.mix_engine import _tag_mix_fx
-    fx_chain = [_tag_mix_fx(e) for e in _build_master_fx_chain(spec, selection)]
-
-    result = await client.execute(
-        "setup_master_chain",
-        fx_chain=json.dumps(fx_chain),
-        clean=clean,
+    from reaper_mcp.mix_engine import (
+        OWNER_FIX, OWNER_MASTER, _tag_mix_fx, engine_cleanup,
     )
+    from reaper_mcp.mix_engine.results import fx_list_warnings
+
+    fx_chain = [_tag_mix_fx(e, OWNER_MASTER) for e in _build_master_fx_chain(spec, selection)]
+
+    # Replace this engine's earlier master chain, and engine_fix_mix's
+    # emergency one, by ownership record: never the user's own master FX.
+    cleanup = None
+    if clean:
+        cleanup = await engine_cleanup(client, [OWNER_MASTER, OWNER_FIX], [-1])
+
+    result = await client.execute("setup_master_chain", fx_chain=json.dumps(fx_chain))
+    applied = result.get("data", result).get("fx_added", [])
+    warnings = fx_list_warnings("master", result)
 
     return {
-        "success": True,
+        # Not a success if a stage of the chain could not be added at all.
+        "success": not any(fx.get("error") for fx in applied),
         "style": style,
         "target_lufs": spec.target_lufs,
         "true_peak_db": spec.true_peak_db,
         "stereo_width": spec.stereo_width,
         "limiter_character": spec.limiter_character,
         **selection.summary(),
-        "applied": result.get("data", result).get("fx_added", []),
-        "cleared": result.get("data", result).get("cleared", 0),
+        "applied": applied,
+        "cleanup": cleanup,
+        "warnings": warnings,
     }
 
 
@@ -120,7 +131,7 @@ def _rea_subtractive_eq(spec: MasteringChain) -> dict:
         # Band 5 = high-pass (type/enable set via named_config below)
         12: _hz_to_reaeq(25),        # HP at 25Hz for subsonic
         13: _db_to_reaeq_gain(0.0),
-        14: 0.7,
+        14: _REAEQ_HP_BW,
         # Silence other bands
         1: _db_to_reaeq_gain(0.0),
         4: _db_to_reaeq_gain(0.0),

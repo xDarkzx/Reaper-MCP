@@ -346,9 +346,10 @@ def register(mcp: FastMCP):
     async def fx_rename(track_index: int, fx_index: int, new_name: str) -> dict:
         """Rename an FX instance's display label (cosmetic — plugin unchanged).
 
-        Use to tag FX you've added yourself so later cleanup can find them
-        without affecting other FX on the track. The mix engine uses this
-        internally to prefix all its additions with "[MIX] ".
+        Use it to label FX so they're easy to find in the chain. The mix
+        engines show their own FX as "[MIX] <plugin>", but they recognise
+        their FX by a GUID record, not the name, so any label is safe here,
+        including one that starts with "[MIX] ".
 
         Args:
             track_index: 0-based track index, or -1 for the master track.

@@ -15,7 +15,7 @@ def register(mcp: FastMCP):
 
     @mcp.tool()
     @undo_grouped(client, "engine_fix_mix")
-    async def engine_fix_mix(style: str = "", include_master: bool = True) -> dict:
+    async def engine_fix_mix(style: str = "", include_master: bool = True, clean: bool = True) -> dict:
         """Rescue a muddy / harsh / unbalanced mix with a single call.
 
         Applies corrective EQ per track based on what the track sounds like
@@ -34,13 +34,24 @@ def register(mcp: FastMCP):
         corrective pass before fine-tuning. Doesn't replace `engine_mix` — use
         this to fix something already mixed (poorly) by someone else.
 
+        Re-running it replaces its own earlier corrective EQ instead of
+        adding another, and the emergency master chain replaces the one
+        engine_master (or an earlier run) added. FX you added yourself are
+        never removed, whatever they are named.
+
         Args:
             style: Optional v2 catalog style (e.g. melodic_dubstep) for better
                    track classification via aliases. Empty = keyword fallback.
             include_master: Also apply the emergency master chain (default True).
+            clean: Remove this engine's earlier FX (and the engines' master
+                   chain) before applying (default True). False stacks.
         """
+        backup = await ensure_backup(client) if clean else None
         from reaper_mcp.mix_engine.fix_mix import run_fix_mix
-        return await run_fix_mix(client, style, include_master)
+        result = await run_fix_mix(client, style, include_master, clean)
+        if isinstance(result, dict) and backup:
+            result["backup"] = backup
+        return result
 
     @mcp.tool()
     @undo_grouped(client, "engine_master")
@@ -63,7 +74,9 @@ def register(mcp: FastMCP):
 
         Args:
             style: Style name from the catalog (required).
-            clean: Remove previously added master FX before applying (default True).
+            clean: Remove the master FX engine_master or engine_fix_mix added
+                   earlier before applying (default True). Your own master FX
+                   are kept, whatever they are named.
         """
         backup = await ensure_backup(client) if clean else None
         # Ensure catalog is loaded
@@ -104,7 +117,9 @@ def register(mcp: FastMCP):
             style: Style name. For v2: melodic_dubstep, big_room, future_bass, modern_pop,
                    alt_rock, swing_jazz, classical_chamber, classic_funk, etc. (35 total).
                    Empty, or any name not in the v2 catalog, → legacy per-instrument path.
-            clean: Remove existing mix FX before applying (default True).
+            clean: Remove the FX and reverb buses earlier engine_mix /
+                   engine_fix_mix runs added before applying (default True).
+                   Your own FX and tracks are kept, whatever they are named.
         """
         import reaper_mcp.mix_engine.catalog  # noqa: F401 — register catalog
         from reaper_mcp.mix_engine.profiles_v2 import get_profile as get_v2

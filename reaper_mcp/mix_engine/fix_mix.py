@@ -71,12 +71,18 @@ def _classify_track(name: str, resolved_role: str | None) -> str:
     return best_kind
 
 
-async def run_fix_mix(client, style: str = "", include_master: bool = True) -> dict:
+async def run_fix_mix(client, style: str = "", include_master: bool = True,
+                      clean: bool = True) -> dict:
     """Apply a corrective EQ + master limiter pass.
 
     If `style` is a known v2 catalog style, use its aliases to classify tracks
     more accurately. Otherwise fall back to keyword classification on the
     track name.
+
+    With `clean`, this replaces the corrective EQ an earlier run added
+    instead of stacking another one, and replaces the engines' master chain
+    (engine_master's or an earlier emergency one) instead of adding a second
+    limiter. Only FX on the engines' ownership record are removed.
     """
     # Load catalog for role classification if style given
     role_map: dict[int, str] = {}
@@ -97,8 +103,9 @@ async def run_fix_mix(client, style: str = "", include_master: bool = True) -> d
         from reaper_mcp.mix_engine.profiles_v2 import resolve_roles
         role_map = resolve_roles(style_profile, live_tracks)
 
-    from reaper_mcp.mix_engine import _tag_mix_fx
+    from reaper_mcp.mix_engine import OWNER_FIX, _tag_mix_fx, engine_cleanup
     from reaper_mcp.mix_engine.profiles_v2 import is_bus_track
+    from reaper_mcp.mix_engine.results import fx_chain_warnings
 
     # Select the plugin family per category (for the EQ plugin name)
     selection = await select_plugins(client)
@@ -125,23 +132,39 @@ async def run_fix_mix(client, style: str = "", include_master: bool = True) -> d
         if eq_profile is None:
             continue
 
-        fx_entry = _tag_mix_fx(plugin_profile.eq_fx_chain_entry(eq_profile))
+        fx_entry = _tag_mix_fx(plugin_profile.eq_fx_chain_entry(eq_profile), OWNER_FIX)
         tracks_with_eq.append({"track_index": ti, "fx_chain": [fx_entry]})
 
+    # Replace this engine's earlier corrective EQ rather than stack another.
+    # Only its own records: legacy=False, because the old display names
+    # can't tell it apart from engine_mix's EQ, which must stay. Removing
+    # FX doesn't shift tracks, so the indices above still hold.
+    cleanup = None
+    if clean and tracks_with_eq:
+        cleanup = await engine_cleanup(
+            client, [OWNER_FIX], [t["track_index"] for t in tracks_with_eq], legacy=False,
+        )
+
+    warnings: list[str] = []
+    applied: set[int] = set()
     if tracks_with_eq:
-        await client.execute("setup_fx_chain", tracks=json.dumps(tracks_with_eq))
+        result = await client.execute("setup_fx_chain", tracks=json.dumps(tracks_with_eq))
+        applied, warnings = fx_chain_warnings(result)
 
     # Apply master limiter + gentle glue comp
     master_summary = None
     if include_master:
-        master_summary = await _apply_emergency_master(client, style_profile, selection)
+        master_summary = await _apply_emergency_master(client, style_profile, selection, clean)
+        warnings.extend(master_summary.pop("warnings"))
 
     return {
         "success": True,
         **selection.summary(),
-        "tracks_processed": len(tracks_with_eq),
+        "tracks_processed": len(applied),
         "classifications": classifications,
         "master": master_summary,
+        "cleanup": cleanup,
+        "warnings": warnings,
     }
 
 
@@ -192,7 +215,7 @@ def _build_corrective_eq(kind: str) -> dict | None:
     }
 
 
-async def _apply_emergency_master(client, style_profile, selection) -> dict:
+async def _apply_emergency_master(client, style_profile, selection, clean: bool = True) -> dict:
     """Apply a gentle master chain — glue comp + limiter."""
     from reaper_mcp.mix_engine.profiles_v2 import MasteringChain, CompProfile
     from reaper_mcp.mix_engine.master import _build_master_fx_chain
@@ -215,16 +238,22 @@ async def _apply_emergency_master(client, style_profile, selection) -> dict:
             ),
         )
 
-    from reaper_mcp.mix_engine import _tag_mix_fx
-    fx_chain = [_tag_mix_fx(e) for e in _build_master_fx_chain(spec, selection)]
-    result = await client.execute(
-        "setup_master_chain",
-        fx_chain=json.dumps(fx_chain),
-        clean=True,
-    )
+    from reaper_mcp.mix_engine import OWNER_FIX, OWNER_MASTER, _tag_mix_fx, engine_cleanup
+    from reaper_mcp.mix_engine.results import fx_list_warnings
+
+    fx_chain = [_tag_mix_fx(e, OWNER_FIX) for e in _build_master_fx_chain(spec, selection)]
+    # Replace the engines' master chain (engine_master's, or an earlier
+    # emergency one) instead of adding a second limiter after it. The
+    # user's own master FX are never on the record, so they stay.
+    cleanup = None
+    if clean:
+        cleanup = await engine_cleanup(client, [OWNER_MASTER, OWNER_FIX], [-1])
+    result = await client.execute("setup_master_chain", fx_chain=json.dumps(fx_chain))
     data = result.get("data", result)
     return {
         "target_lufs": spec.target_lufs,
         "true_peak_db": spec.true_peak_db,
         "fx_added": data.get("fx_added", []),
+        "cleanup": cleanup,
+        "warnings": fx_list_warnings("master", result),
     }

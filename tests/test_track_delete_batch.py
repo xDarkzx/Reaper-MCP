@@ -6,7 +6,6 @@ and deletes highest-first, so one delete can never shift another's index.
 The master track is never deletable.
 """
 
-import json
 from pathlib import Path
 
 import pytest
@@ -217,37 +216,26 @@ def test_the_master_track_survives_even_if_asked_by_name_all_or_index():
     assert remaining() == []
 
 
-# ---- mix engine: reverb-bus cleanup is one batch call ---------------------
+# ---- mix engine: reverb-bus cleanup ----------------------------------------
+# Buses are deleted inside the bridge by engine_cleanup, by owner tag (#51),
+# not by a "MIX:" name match here; see test_mix_engine_user_safety.py.
 
 class _FakeClient:
-    def __init__(self, track_names):
-        self.tracks = [{"index": i, "name": n} for i, n in enumerate(track_names)]
+    def __init__(self):
         self.calls = []
 
     async def execute(self, command, **params):
         self.calls.append((command, params))
-        if command == "track_get_all":
-            return {"data": {"tracks": self.tracks}}
-        if command == "fx_get_chain":
-            return {"data": {"fx_chain": []}}
-        return {"data": {}}
+        return {"data": {"fx_removed": [], "buses_removed": [{"name": "MIX: Hall"}],
+                         "kept_buses": []}}
 
 
 @pytest.mark.asyncio
-async def test_cleanup_deletes_all_reverb_buses_in_one_batch_call():
-    names = ["kick", "bass", f"{_REVERB_BUS_PREFIX}Hall", f"{_REVERB_BUS_PREFIX}Room", "user bus"]
-    client = _FakeClient(names)
-    await _clean_mix_fx_generic(client, [])
-
-    deletions = [c for c in client.calls if c[0] == "track_delete_batch"]
-    assert len(deletions) == 1
-    entries = json.loads(deletions[0][1]["entries"])
-    assert entries == [{"track_indices": [3, 2]}]
-    assert not any(c[0] == "track_delete" for c in client.calls)
-
-
-@pytest.mark.asyncio
-async def test_cleanup_makes_no_delete_call_when_there_are_no_buses():
-    client = _FakeClient(["kick", "bass"])
-    await _clean_mix_fx_generic(client, [])
+async def test_cleanup_asks_the_bridge_to_delete_the_engines_buses():
+    client = _FakeClient()
+    summary = await _clean_mix_fx_generic(client, [])
+    assert [c[0] for c in client.calls] == ["engine_cleanup"]
+    assert client.calls[0][1]["buses"] is True
+    assert client.calls[0][1]["legacy_bus_prefix"] == _REVERB_BUS_PREFIX
+    assert summary["buses_removed"] == ["MIX: Hall"]
     assert not any(c[0] == "track_delete_batch" for c in client.calls)

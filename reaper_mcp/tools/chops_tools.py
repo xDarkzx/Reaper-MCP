@@ -306,10 +306,13 @@ def register(mcp: FastMCP):
     async def take_set_reversed(item_index: int) -> dict:
         """Reverse an item's audio.
 
-        Uses REAPER's "Item: Reverse items as new take" action — the new
-        reversed take becomes the active one, the original take is kept
-        (item now has 2 takes). To revert, switch back to the original
-        take via `item_take_set_active`.
+        Uses REAPER's "Item: Reverse items to new take" action: it adds a
+        new take that plays the active take backwards and makes it active,
+        keeping every earlier take. Calling it again on the same item
+        reverses the reversed take, so the item plays forward again (on a
+        third take). The response reports `reversed` (what the item now
+        plays), `take_count` and `active_take_index`. To go back, make an
+        earlier take active with `item_take_set_active`.
 
         Useful for: reverse-cymbal-into-downbeat fills, breath-in vocal FX,
         glitchy chop reversals (Skrillex / Flume style).

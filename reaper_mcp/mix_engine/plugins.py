@@ -52,6 +52,16 @@ def _db_to_reaeq_gain(db: float) -> float:
     return max(0.0, min(1.0, 10 ** (db / 20.0) / 4.0))
 
 
+# ReaEQ's high-pass BW param for a Butterworth (Q = 0.707) knee: 0.5 = 2.0
+# octaves. The previous 0.7 ("steep Q for HP") is 2.8 octaves, a *low* Q:
+# measured on pink noise (issue #51) it put the knee about half an octave
+# above its label, -6.1 dB at the labelled frequency and -3 dB only near
+# 1.55x it. That measurement fits Q = sqrt(2) / BW_octaves, which gives
+# exactly -3 dB at the label for 2.0 octaves; the asinh model below gives
+# -3.5 dB there. Either way the knee lands on its label.
+_REAEQ_HP_BW = 0.5
+
+
 def _q_to_reaeq_bw(q: float) -> float:
     """Convert Q factor to ReaEQ's BW parameter (0-1 = 0-4 octaves).
 
@@ -170,7 +180,7 @@ class ReaperStockProfile:
         hp_freq = eq_profile.get("hp_freq", 20)
         params[12] = _hz_to_reaeq(hp_freq)      # freq
         params[13] = _db_to_reaeq_gain(0.0)      # gain (0dB, HP uses slope not gain)
-        params[14] = 0.7                          # steep Q for HP
+        params[14] = _REAEQ_HP_BW                 # Butterworth knee
         named_config = _reaeq_hp_enable(hp_freq > 20)
         named_config["BANDTYPE4"] = _REAEQ_TYPE_HP
 

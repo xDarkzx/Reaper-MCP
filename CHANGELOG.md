@@ -54,6 +54,76 @@ All notable changes to ReaperMCP will be documented in this file.
   tests passed.
 - `create_drum_pattern` and `create_chord_progression` timed everything at
   120 BPM whatever the project's tempo was, for the same reason (issue #52).
+- `project_backup` reported `saved: true` without checking; it now errors
+  when no file was written, so `ensure_backup` can't report a backup that
+  isn't there.
+- **Envelopes (issue #51).** Creating an envelope is now one undo step: the
+  REAPER action that creates it used to record a step of its own, so one
+  `project_undo` left the new envelope, a reset fader and a changed track
+  selection behind. A refused call leaves no step. Adding points to an
+  envelope that a clear had emptied no longer leaves REAPER's default
+  point at 0 s ramping into the first point. `envelope_add_points` reports
+  `envelope_created`, and the docs now say that Volume and Pan values
+  combine with the fader and pan knob (Trim/Read mode).
+- **ReaEQ high-pass knee (issue #51).** The engines set the high-pass
+  width to 2.8 octaves, a low Q that put the -3 dB point about half an
+  octave above the labelled frequency. It is now 2.0 octaves (Butterworth).
+- **`setup_effect_bus` ignored `named_config` and `renamed_name` (issue
+  #51)**, although its docs say it takes the same entries as
+  `setup_fx_chain`. The bus, master and track handlers now share one
+  implementation, so every handler applies the same keys and reports
+  `params_set` and `named_config_set`, including params that weren't found.
+  A numeric `named_config` value that REAPER stores reformatted (`1.0` read
+  back as `"1"`) is no longer reported `ok: false`.
+- **`bounce_stems` ran the wrong action (issue #51).** 40892 renders
+  multichannel post-fader stems and ignores the time selection. It now runs
+  41719, "Render selected area of tracks to stereo stem tracks (and mute
+  originals)", over the span of the tracks' items, and puts your own time
+  selection back afterwards.
+- `take_set_reversed` always answered `reversed: true`, but a second call
+  reverses the reversed take, so the item plays forward again. It now
+  reports what the item plays, with `take_count` and `active_take_index`
+  (issue #51).
+- `analyze_clipping`'s docs said it catches true-peak overs. It counts
+  sample peaks; the docs now point to `analyze_loudness`'s `true_peak_db`.
+- **Re-running `engine_mix(clean=True)` put the mix on phantom tracks
+  (issue #51).** Cleanup deleted the old `MIX:` reverb buses, which shifted
+  every track below them, and the engine then used the track indices it had
+  resolved before cleanup. A track added after the buses got nothing, and
+  `configure_tracks` created empty tracks for the indices past the end and
+  put that track's fader, EQ and compressor on them. The engine now resolves
+  roles again after cleanup, and its `configure_tracks` calls refuse a
+  missing index (`create_missing=false`) instead of creating tracks.
+- **The engines no longer decide what they own by name (issue #51).** A
+  user FX named `[MIX] ...` was deleted by `clean=True`, and so was any
+  track whose name started with `MIX:`, whatever was on it. Each engine now
+  records the GUID of every FX it adds on that FX's track, and tags the
+  buses it creates. Cleanup removes only what is on record, in one undo
+  step. Tracks mixed by an earlier version, which have no record, are still
+  cleaned by the engines' old FX names, and an old `MIX:` bus is deleted
+  only if it has no items and only engine FX on it; otherwise it is kept and
+  listed in `cleanup.kept_buses`.
+- **`engine_fix_mix` added another EQ on every run** and always cleared the
+  master's `[MIX]` FX, with no `clean` flag and no backup. It now has
+  `clean` (default true): it replaces its own earlier EQ, leaves
+  `engine_mix`'s alone, replaces the engines' master chain instead of
+  adding a second limiter, and takes the automatic backup first.
+- **The engines reported what they sent, not what happened (issue #51).**
+  `engine_mix`, `engine_master`, `engine_fix_mix` and `setup_vocal_chain`
+  now return `warnings`, built from the bridge's read-backs: plugins that
+  weren't found, params that weren't set, `named_config` values that didn't
+  stick, buses that weren't created and failed sidechains. The
+  `eq_applied`, `compression_applied` and `tracks_processed` counts include
+  only tracks whose FX really went on, and `engine_master` is no longer a
+  success when a stage of the chain is missing. Each engine also returns a
+  `cleanup` summary.
+- **`get_track_instruments` never showed `engine_instrument`**: it looked
+  for the tracks outside the response's `data`. The label is now shown,
+  and the name matching behind it (also used by `engine_mix`'s orchestral
+  styles) was fixed: keywords match whole words only ("Clap" was a
+  clarinet, "Flanger Pad" a flute, "Chords" a choir), and band and
+  electronic tracks get no orchestral label ("Lead Vocal" was a choir,
+  "Bass Guitar" and "Synth Bass" a double bass, "Perc Loop" timpani).
 
 ## [0.8.3] - 2026-10-26
 
